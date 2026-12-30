@@ -99,6 +99,7 @@
   const tabRifle = document.getElementById('tab-rifle');
   const tabShotgun = document.getElementById('tab-shotgun');
   const tabRailgun = document.getElementById('tab-railgun');
+  const tabGrenade = document.getElementById('tab-grenade');
   const crosshair = document.getElementById('crosshair');
   const hitmarker = document.getElementById('hitmarker');
   const centerBanner = document.getElementById('center-banner');
@@ -278,6 +279,49 @@
       buy: () => { metaState.bootsRank++; }
     },
     {
+      id: 'grenade_launcher',
+      icon: '💣',
+      name: 'Grenade Launcher [4]',
+      desc: 'Peluncur granat plasma peledak area (118 DMG AoE radius 6.8m). Gratis dicoba di Practice Mode.',
+      getRank: () => (metaState.glUnlocked ? 1 : 0),
+      maxRank: 1,
+      getCost: () => 80,
+      buy: () => { metaState.glUnlocked = true; }
+    },
+    {
+      id: 'skin_royal_gold',
+      icon: '✨',
+      name: 'Skin: Royal Gold',
+      desc: 'Lapisan emas metalik mewah untuk seluruh senjata & Katana.',
+      skinId: 'royal_gold',
+      getRank: () => ((metaState.unlockedSkins || []).includes('royal_gold') ? 1 : 0),
+      maxRank: 1,
+      getCost: () => 150,
+      buy: () => { metaState.unlockedSkins = [...new Set([...(metaState.unlockedSkins || []), 'royal_gold'])]; metaState.activeSkin = 'royal_gold'; }
+    },
+    {
+      id: 'skin_crimson_oni',
+      icon: '👹',
+      name: 'Skin: Crimson Oni',
+      desc: 'Warna merah obsidian menyala untuk seluruh senjata & Katana.',
+      skinId: 'crimson_oni',
+      getRank: () => ((metaState.unlockedSkins || []).includes('crimson_oni') ? 1 : 0),
+      maxRank: 1,
+      getCost: () => 200,
+      buy: () => { metaState.unlockedSkins = [...new Set([...(metaState.unlockedSkins || []), 'crimson_oni'])]; metaState.activeSkin = 'crimson_oni'; }
+    },
+    {
+      id: 'skin_emerald_neon',
+      icon: '💚',
+      name: 'Skin: Emerald Neon',
+      desc: 'Kilau zamrud cyberpunk untuk seluruh senjata & Katana.',
+      skinId: 'emerald_neon',
+      getRank: () => ((metaState.unlockedSkins || []).includes('emerald_neon') ? 1 : 0),
+      maxRank: 1,
+      getCost: () => 250,
+      buy: () => { metaState.unlockedSkins = [...new Set([...(metaState.unlockedSkins || []), 'emerald_neon'])]; metaState.activeSkin = 'emerald_neon'; }
+    },
+    {
       id: 'sharpshooter_lens',
       icon: '🎯',
       name: 'Sharpshooter Lens',
@@ -297,26 +341,41 @@
       const rank = item.getRank();
       const maxed = rank >= item.maxRank;
       const cost = item.getCost(rank);
+      const isSkin = !!item.skinId;
+      const isEquipped = isSkin && metaState.activeSkin === item.skinId;
       const canBuy = !maxed && metaState.seeds >= cost;
       const card = document.createElement('div');
       card.className = 'armory-item' + (maxed ? ' unlocked' : '');
+      const btnLabel = isSkin && maxed
+        ? (isEquipped ? 'EQUIPPED (KLIK RESET)' : 'EQUIP SKIN')
+        : (maxed ? 'MAXED' : `BELI — 🌱 ${cost}`);
+      const btnDisabled = (isSkin && maxed) ? '' : (canBuy ? '' : 'disabled');
       card.innerHTML = `
         <div class="armory-top">
           <span class="armory-icon">${item.icon}</span>
-          <span class="armory-rank">${item.maxRank === 1 ? (maxed ? 'UNLOCKED' : 'LOCKED') : `RANK ${rank} / ${item.maxRank}`}</span>
+          <span class="armory-rank">${item.maxRank === 1 ? (maxed ? (isEquipped ? 'ACTIVE' : 'UNLOCKED') : 'LOCKED') : `RANK ${rank} / ${item.maxRank}`}</span>
         </div>
         <div class="armory-name">${item.name}</div>
         <div class="armory-desc">${item.desc}</div>
-        <button class="armory-buy" ${canBuy ? '' : 'disabled'}>${maxed ? 'MAXED' : `BELI — 🌱 ${cost}`}</button>
+        <button class="armory-buy" ${btnDisabled}>${btnLabel}</button>
       `;
       const btn = card.querySelector('.armory-buy');
-      if (btn && canBuy) {
+      if (btn) {
         btn.addEventListener('click', () => {
-          metaState.seeds -= cost;
-          item.buy();
-          saveMetaState();
-          SFX.pickup();
-          renderArmory();
+          if (isSkin && maxed) {
+            metaState.activeSkin = isEquipped ? 'default' : item.skinId;
+            if (typeof applyWeaponSkin === 'function') applyWeaponSkin(metaState.activeSkin);
+            saveMetaState();
+            SFX.pickup();
+            renderArmory();
+          } else if (canBuy) {
+            metaState.seeds -= cost;
+            item.buy();
+            if (isSkin && typeof applyWeaponSkin === 'function') applyWeaponSkin(metaState.activeSkin);
+            saveMetaState();
+            SFX.pickup();
+            renderArmory();
+          }
         });
       }
       armoryGridEl.appendChild(card);
@@ -5069,6 +5128,215 @@
   scene.add(officeMapGroup);
 
   // =========================================================
+  // MAP 3: NEON ROOFTOP (RAINY CYBERPUNK SKYSCRAPER HELIPAD)
+  // =========================================================
+  const rooftopMapGroup = new THREE.Group();
+  const rooftopWorldMeshes = [];
+  const rooftopColliders = [];
+  let rooftopRainGeo = null;
+  let rooftopRainPos = null;
+
+  function buildRooftopMap() {
+    const maxAniso = Math.min(16, (renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 8);
+    const prepRoofTex = (canvas, rx = 1, ry = 1, isColor = true) => {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(rx, ry);
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = maxAniso;
+      if (isColor && !isBaseline) tex.encoding = THREE.sRGBEncoding;
+      return tex;
+    };
+
+    // Wet Dark Asphalt Deck Texture
+    const asphaltTex = (() => {
+      const c = document.createElement('canvas'); c.width = c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#181c24'; ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 2400; i++) {
+        const x = (i * 83) % 512, y = (i * 149) % 512;
+        ctx.fillStyle = (i % 3 === 0) ? 'rgba(148,163,184,0.08)' : 'rgba(6,8,14,0.16)';
+        ctx.fillRect(x, y, 3, 3);
+      }
+      ctx.strokeStyle = 'rgba(56,189,248,0.12)'; ctx.lineWidth = 3;
+      ctx.strokeRect(2, 2, 508, 508);
+      return prepRoofTex(c, 16, 16, true);
+    })();
+
+    // Central Helipad H Emblem Texture
+    const helipadTex = (() => {
+      const c = document.createElement('canvas'); c.width = c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#141923'; ctx.fillRect(0, 0, 512, 512);
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 22;
+      ctx.beginPath(); ctx.arc(256, 256, 210, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(256, 256, 236, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(160, 128, 36, 256);
+      ctx.fillRect(316, 128, 36, 256);
+      ctx.fillRect(160, 236, 192, 38);
+      return prepRoofTex(c, 1, 1, true);
+    })();
+
+    const deckMat = new THREE.MeshPhysicalMaterial({
+      map: asphaltTex,
+      roughness: 0.24,
+      metalness: 0.14,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: isFxOn(3) ? 0.55 : 0.0
+    });
+    const heliMat = new THREE.MeshPhysicalMaterial({
+      map: helipadTex,
+      roughness: 0.22,
+      metalness: 0.12,
+      clearcoat: 0.8
+    });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.72 });
+    const hvacMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.52, metalness: 0.58 });
+    const glassRailMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.28, clearcoat: 0.9, side: THREE.DoubleSide
+    });
+    const neonCyanMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 1.85, roughness: 0.2 });
+    const neonMagMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, emissive: 0xec4899, emissiveIntensity: 1.85, roughness: 0.2 });
+    const neonAmberMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, emissive: 0xf59e0b, emissiveIntensity: 1.75, roughness: 0.2 });
+
+    const addRoofBox = (x, y, z, w, h, d, mat, registerCollider = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      m.castShadow = !isBaseline;
+      m.receiveShadow = !isBaseline;
+      rooftopMapGroup.add(m);
+      rooftopWorldMeshes.push(m);
+      if (registerCollider) {
+        rooftopColliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, maxY: y + h / 2 });
+      }
+      return m;
+    };
+
+    // 1. Wet Reflective Skyscraper Rooftop Floor & Helipad
+    const span = ARENA_HALF * 2;
+    const deck = new THREE.Mesh(new THREE.PlaneGeometry(span, span), deckMat);
+    deck.rotation.x = -Math.PI / 2;
+    deck.receiveShadow = !isBaseline;
+    rooftopMapGroup.add(deck);
+    rooftopWorldMeshes.push(deck);
+
+    const helipad = new THREE.Mesh(new THREE.PlaneGeometry(15, 15), heliMat);
+    helipad.rotation.x = -Math.PI / 2;
+    helipad.position.y = 0.02;
+    helipad.receiveShadow = !isBaseline;
+    rooftopMapGroup.add(helipad);
+
+    // 2. Perimeter Safety Parapet Walls + Glowing Glass Railings
+    const perim = [
+      { x: 0, z: -ARENA_HALF, w: span, d: 1.0, horiz: true },
+      { x: 0, z: ARENA_HALF, w: span, d: 1.0, horiz: true },
+      { x: -ARENA_HALF, z: 0, w: 1.0, d: span, horiz: false },
+      { x: ARENA_HALF, z: 0, w: 1.0, d: span, horiz: false }
+    ];
+    perim.forEach((s, idx) => {
+      addRoofBox(s.x, 0.75, s.z, s.w, 1.5, s.d, steelMat, true);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.16, 2.2, s.horiz ? 0.16 : span), glassRailMat);
+      rail.position.set(s.x, 2.6, s.z);
+      rooftopMapGroup.add(rail);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.24, 0.14, s.horiz ? 0.24 : span), idx % 2 === 0 ? neonCyanMat : neonMagMat);
+      strip.position.set(s.x, 3.72, s.z);
+      rooftopMapGroup.add(strip);
+    });
+
+    // 3. Industrial HVAC Units, Ventilation Cover & Rooftop Skylight Towers (Tactical Cover + Grapple Anchors!)
+    const hvacSpots = [
+      [-20, -20, 6.2, 2.6, 3.6], [20, -20, 6.2, 2.6, 3.6],
+      [-20, 20, 6.2, 2.6, 3.6],  [20, 20, 6.2, 2.6, 3.6],
+      [-32, 0, 3.8, 3.2, 7.2],   [32, 0, 3.8, 3.2, 7.2],
+      [0, -32, 7.2, 3.2, 3.8],   [0, 32, 7.2, 3.2, 3.8]
+    ];
+    hvacSpots.forEach(([x, z, w, h, d], i) => {
+      addRoofBox(x, h / 2, z, w, h, d, hvacMat, true);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.14, d + 0.12), i % 2 === 0 ? neonCyanMat : neonAmberMat);
+      trim.position.set(x, h + 0.06, z);
+      rooftopMapGroup.add(trim);
+    });
+
+    // 4. Tall Neon Billboard Pylons in all 4 Corners (Epic Grapple Hook Targets!)
+    const billboardSpots = [
+      [-40, -40, neonMagMat], [40, -40, neonCyanMat],
+      [-40, 40, neonAmberMat], [40, 40, neonMagMat]
+    ];
+    billboardSpots.forEach(([bx, bz, nMat]) => {
+      addRoofBox(bx, 7.5, bz, 2.4, 15, 2.4, steelMat, true);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(9.5, 4.4, 0.6), nMat);
+      board.position.set(bx, 13.0, bz);
+      board.rotation.y = Math.atan2(-bx, -bz);
+      rooftopMapGroup.add(board);
+    });
+
+    // 5. Distant Cyberpunk Skyscraper Skyline Silhouettes surrounding the arena
+    const towerMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.7, metalness: 0.3 });
+    for (let t = 0; t < 24; t++) {
+      const ang = (t / 24) * Math.PI * 2;
+      const dist = 92 + (t % 3) * 24;
+      const tw = 14 + (t % 4) * 5;
+      const th = 45 + (t % 5) * 18;
+      const tx = Math.cos(ang) * dist;
+      const tz = Math.sin(ang) * dist;
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), towerMat);
+      tower.position.set(tx, th / 2 - 22, tz);
+      rooftopMapGroup.add(tower);
+      const crown = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.4, 0.8, tw + 0.4), t % 2 === 0 ? neonCyanMat : neonMagMat);
+      crown.position.set(tx, th - 23, tz);
+      rooftopMapGroup.add(crown);
+    }
+
+    // 6. Cyberpunk Neon Overhead PointLights
+    const neonLights = [
+      [0, 12, 0, 0x38bdf8, 0.95],
+      [-28, 11, -28, 0xec4899, 0.85], [28, 11, -28, 0x06b6d4, 0.85],
+      [-28, 11, 28, 0xf59e0b, 0.80],  [28, 11, 28, 0xec4899, 0.85]
+    ];
+    neonLights.forEach(([lx, ly, lz, col, inten]) => {
+      const pl = new THREE.PointLight(col, inten, 54, 1.75);
+      pl.position.set(lx, ly, lz);
+      pl.layers.enable(POST_AO_LAYER);
+      rooftopMapGroup.add(pl);
+    });
+
+    // 7. Live 3D Cyberpunk Rain Particles
+    const rainCount = 1400;
+    rooftopRainPos = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      rooftopRainPos[i * 3] = (Math.random() * 2 - 1) * (ARENA_HALF + 4);
+      rooftopRainPos[i * 3 + 1] = Math.random() * 26;
+      rooftopRainPos[i * 3 + 2] = (Math.random() * 2 - 1) * (ARENA_HALF + 4);
+    }
+    rooftopRainGeo = new THREE.BufferGeometry();
+    rooftopRainGeo.setAttribute('position', new THREE.BufferAttribute(rooftopRainPos, 3));
+    const rainMat = new THREE.PointsMaterial({ color: 0xbae6fd, size: 0.16, transparent: true, opacity: 0.65 });
+    const rainPoints = new THREE.Points(rooftopRainGeo, rainMat);
+    rainPoints.frustumCulled = false;
+    rooftopMapGroup.add(rainPoints);
+  }
+
+  function updateRooftopRain(dt) {
+    if (selectedMap !== 'rooftop' || !rooftopRainPos || !rooftopRainGeo) return;
+    for (let i = 0; i < rooftopRainPos.length; i += 3) {
+      rooftopRainPos[i + 1] -= 28 * dt;
+      if (rooftopRainPos[i + 1] < 0) {
+        rooftopRainPos[i + 1] = 24 + Math.random() * 4;
+      }
+    }
+    rooftopRainGeo.attributes.position.needsUpdate = true;
+  }
+
+  buildRooftopMap();
+  rooftopMapGroup.visible = false;
+  scene.add(rooftopMapGroup);
+
+  // =========================================================
   // PARKOUR OBSTACLES & FLOATING TIMED BUFF ORBS
   // =========================================================
   const parkourOrbs = [];
@@ -5205,22 +5473,29 @@
 
   let selectedMap = 'greenhouse';
   function setActiveMap(mapId) {
-    selectedMap = (mapId === 'office') ? 'office' : 'greenhouse';
+    selectedMap = (mapId === 'office' || mapId === 'rooftop') ? mapId : 'greenhouse';
     greenhouseMapGroup.visible = (selectedMap === 'greenhouse');
     officeMapGroup.visible = (selectedMap === 'office');
+    rooftopMapGroup.visible = (selectedMap === 'rooftop');
 
     worldMeshes.length = 0;
-    const baseMeshes = (selectedMap === 'office') ? officeWorldMeshes : greenhouseWorldMeshes;
+    const baseMeshes = selectedMap === 'office'
+      ? officeWorldMeshes
+      : (selectedMap === 'rooftop' ? rooftopWorldMeshes : greenhouseWorldMeshes);
     for (let i = 0; i < baseMeshes.length; i++) worldMeshes.push(baseMeshes[i]);
     for (let i = 0; i < parkourWorldMeshes.length; i++) worldMeshes.push(parkourWorldMeshes[i]);
 
     colliders.length = 0;
-    const baseCols = (selectedMap === 'office') ? officeColliders : greenhouseColliders;
+    const baseCols = selectedMap === 'office'
+      ? officeColliders
+      : (selectedMap === 'rooftop' ? rooftopColliders : greenhouseColliders);
     for (let i = 0; i < baseCols.length; i++) colliders.push(baseCols[i]);
     for (let i = 0; i < parkourColliders.length; i++) colliders.push(parkourColliders[i]);
 
     if (radarLabelEl) {
-      radarLabelEl.textContent = selectedMap === 'office' ? 'OFFICE RADAR' : 'GREENHOUSE RADAR';
+      radarLabelEl.textContent = selectedMap === 'office'
+        ? 'OFFICE RADAR'
+        : (selectedMap === 'rooftop' ? 'ROOFTOP RADAR' : 'GREENHOUSE RADAR');
     }
     if (mapSelector) {
       mapSelector.querySelectorAll('.map-btn').forEach(b => {
@@ -5399,7 +5674,89 @@
 
   const playerKatana = createKatanaModel();
   playerKatana.group.visible = false;
-  weaponGroup.add(playerRifle.group, playerShotgun.group, playerRailgun.group, playerKatana.group);
+
+  // 3D Grenade Launcher [4] Viewmodel (revolving drum + plasma orange core)
+  function createGrenadeLauncherModel() {
+    const group = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x262a33, roughness: 0.36, metalness: 0.72 });
+    const drumMat = new THREE.MeshStandardMaterial({ color: 0x3b4252, roughness: 0.30, metalness: 0.80 });
+    const glowMat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xf97316, emissiveIntensity: 1.3, roughness: 0.2 });
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.56, 12), bodyMat);
+    barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.02, -0.34); group.add(barrel);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.092, 0.18, 12), drumMat);
+    drum.rotation.x = Math.PI / 2; drum.position.set(0, -0.01, -0.10); group.add(drum);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.010, 8, 18), glowMat);
+    ring.position.set(0, 0.02, -0.58); group.add(ring);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.15, 0.07), bodyMat);
+    grip.position.set(0, -0.11, 0.04); grip.rotation.x = 0.22; group.add(grip);
+    const muzzle = new THREE.Mesh(new THREE.OctahedronGeometry(0.10, 0), new THREE.MeshBasicMaterial({ color: 0xfb923c }));
+    muzzle.position.set(0, 0.02, -0.66); muzzle.visible = false; group.add(muzzle);
+    return { group, muzzle };
+  }
+
+  // 3D Phantom Dual Cyber SMGs Viewmodel (left + right guns with cyan holo glow)
+  function createDualSmgModel() {
+    const group = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e2436, roughness: 0.34, metalness: 0.78 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 1.4, roughness: 0.2 });
+    const makeSmg = (xOff) => {
+      const g = new THREE.Group();
+      g.position.set(xOff, -0.02, -0.08);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.085, 0.34), bodyMat);
+      g.add(body);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.16, 8), bodyMat);
+      barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.01, -0.22); g.add(barrel);
+      const mag = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.16, 0.048), bodyMat);
+      mag.position.set(0, -0.10, -0.06); mag.rotation.x = -0.18; g.add(mag);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.060, 0.016, 0.26), accentMat);
+      stripe.position.set(0, 0.036, -0.02); g.add(stripe);
+      const muzzle = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), new THREE.MeshBasicMaterial({ color: 0x67e8f9 }));
+      muzzle.position.set(0, 0.01, -0.32); muzzle.visible = false; g.add(muzzle);
+      group.add(g);
+      return muzzle;
+    };
+    const muzzleR = makeSmg(0.02);
+    const muzzleL = makeSmg(-0.54);
+    return { group, muzzleL, muzzleR };
+  }
+
+  const playerGrenade = createGrenadeLauncherModel();
+  playerGrenade.group.visible = false;
+  const playerDualSmg = createDualSmgModel();
+  playerDualSmg.group.visible = false;
+  weaponGroup.add(playerRifle.group, playerShotgun.group, playerRailgun.group, playerKatana.group, playerGrenade.group, playerDualSmg.group);
+
+  // Weapon Skins System (Royal Gold, Crimson Oni, Emerald Neon)
+  const WEAPON_SKINS = {
+    default:      { color: null, emissive: null, metalness: null },
+    royal_gold:   { color: 0xf5b942, emissive: 0x6b4400, metalness: 0.92 },
+    crimson_oni:  { color: 0xb91c1c, emissive: 0x5c0612, metalness: 0.72 },
+    emerald_neon: { color: 0x10b981, emissive: 0x064e3b, metalness: 0.80 }
+  };
+  function applyWeaponSkin(skinId) {
+    const sk = WEAPON_SKINS[skinId] || WEAPON_SKINS.default;
+    const targets = [playerRifle.group, playerShotgun.group, playerRailgun.group, playerGrenade.group, playerDualSmg.group, playerKatana.group];
+    targets.forEach(grp => {
+      grp.traverse(obj => {
+        if (!obj.isMesh || !obj.material || !obj.material.isMeshStandardMaterial) return;
+        const m = obj.material;
+        if (!m.userData._origColor) {
+          m.userData._origColor = m.color.getHex();
+          m.userData._origEmissive = m.emissive.getHex();
+          m.userData._origMetal = m.metalness;
+        }
+        if (sk.color === null) {
+          m.color.setHex(m.userData._origColor);
+          m.emissive.setHex(m.userData._origEmissive);
+          m.metalness = m.userData._origMetal;
+        } else {
+          m.color.setHex(sk.color);
+          if (m.userData._origEmissive === 0) m.emissive.setHex(sk.emissive);
+          m.metalness = sk.metalness;
+        }
+      });
+    });
+  }
 
   // Soft, warm muzzle point light with shorter falloff so shadowed areas don't blow out
   const muzzleLight = new THREE.PointLight(0xffc978, 0, isFxOn(11) ? 6.5 : 4.8, 2.0);
@@ -5777,7 +6134,13 @@
     playerLeftLeg.anklePivot.rotation.x += (THREE.MathUtils.lerp(lAnkleX, slideLAnkleX, sb) - playerLeftLeg.anklePivot.rotation.x) * legLerp;
   }
 
+  let _dualSmgSide = 0;
   function getActivePlayerMuzzle() {
+    if (selectedClass === 'phantom' && playerDualSmg) {
+      _dualSmgSide = 1 - _dualSmgSide;
+      return _dualSmgSide === 0 ? playerDualSmg.muzzleL : playerDualSmg.muzzleR;
+    }
+    if (player.weaponKey === 'grenade' && playerGrenade) return playerGrenade.muzzle;
     if (player.weaponKey === 'railgun') return playerRailgun.muzzle;
     return player.weaponKey === 'rifle' ? playerRifle.muzzle : playerShotgun.muzzle;
   }
@@ -5821,6 +6184,30 @@
       reloadTime: 1.85,
       recoil: 0.145,
       auto: false
+    },
+    grenade: {
+      name: 'GRENADE',
+      maxAmmo: 6,
+      fireRate: 0.78,
+      damage: 118,
+      pellets: 1,
+      spreadHip: 0.01,
+      spreadAds: 0.004,
+      reloadTime: 1.9,
+      recoil: 0.15,
+      auto: false
+    },
+    dualsmg: {
+      name: 'DUAL SMG',
+      maxAmmo: 48,
+      fireRate: 0.068,
+      damage: 17,
+      pellets: 1,
+      spreadHip: 0.026,
+      spreadAds: 0.011,
+      reloadTime: 1.25,
+      recoil: 0.028,
+      auto: true
     }
   };
 
@@ -6054,8 +6441,12 @@
     infAmmo: false,
     superSpeed: false,
     oneHitKill: false,
+    flyMode: false,
+    freezeEnemies: false,
+    slowMo: false,
     prevState: null
   };
+  let finalKillSlowMoTimer = 0;
 
   function getWeaponStats(key) {
     const base = BASE_WEAPONS[key];
@@ -6325,7 +6716,19 @@
   const DEFAULT_FOG_COLOR = scene.fog ? scene.fog.color.getHex() : 0xddeee0;
 
   function applyMapBaseLighting() {
-    if (selectedMap === 'office') {
+    if (selectedMap === 'rooftop') {
+      officeAmbientLight.intensity = isBaseline ? 0.28 : 0.18;
+      sunLight.color.setHex(0x818cf8);
+      sunLight.intensity = isBaseline ? 0.72 : 1.05;
+      hemiLight.color.setHex(0x38bdf8);
+      hemiLight.groundColor.setHex(0x2e1065);
+      hemiLight.intensity = isBaseline ? 0.55 : 0.36;
+      if (scene.fog) scene.fog.color.setHex(0x0b1024);
+      if (bloomCompositeMat) {
+        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
+        bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
+      }
+    } else if (selectedMap === 'office') {
       officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
       sunLight.color.setHex(0xffb45c);
       sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.92 : 1.28);
@@ -6384,7 +6787,8 @@
   // =========================================================
   const JUMP_PAD_COORDS_BY_MAP = {
     greenhouse: [[0, -13.5], [0, 13.5], [-13.5, 0], [13.5, 0]],
-    office:     [[0, -13.0], [0, 13.0], [-13.0, 0], [13.0, 0]]
+    office:     [[0, -13.0], [0, 13.0], [-13.0, 0], [13.0, 0]],
+    rooftop:    [[0, -13.5], [0, 13.5], [-13.5, 0], [13.5, 0]]
   };
 
   function isJumpPadSpotClear(px, pz) {
@@ -6924,11 +7328,27 @@
       tabRifle.textContent = '⚔ KATANA';
       tabShotgun.textContent = '💨 SLASH';
       if (tabRailgun) tabRailgun.textContent = '🛡 DEFLECT';
+      if (tabGrenade) tabGrenade.classList.add('hidden');
       tabRifle.classList.add('active');
       tabShotgun.classList.toggle('active', player.bladeStormTimer > 0);
       if (tabRailgun) {
         tabRailgun.classList.remove('locked');
         tabRailgun.classList.toggle('active', player.parryTimer > 0);
+      }
+    } else if (selectedClass === 'phantom') {
+      const w = getWeaponStats('dualsmg');
+      ammoCur.textContent = player.ammo.dualsmg;
+      ammoMax.textContent = w.maxAmmo;
+      reloadHint.classList.toggle('hidden', !player.reloading);
+      tabRifle.textContent = '🪝 DUAL SMG';
+      tabShotgun.textContent = player.cloakTimer > 0 ? `👻 CLOAK ${player.cloakTimer.toFixed(1)}s` : '👻 CLOAK [Q]';
+      if (tabRailgun) tabRailgun.textContent = '🪝 GRAPPLE [E]';
+      if (tabGrenade) tabGrenade.classList.add('hidden');
+      tabRifle.classList.add('active');
+      tabShotgun.classList.toggle('active', player.cloakTimer > 0);
+      if (tabRailgun) {
+        tabRailgun.classList.remove('locked');
+        tabRailgun.classList.toggle('active', grappleState.active);
       }
     } else {
       const w = getWeaponStats(player.weaponKey);
@@ -6938,6 +7358,13 @@
       tabRifle.textContent = '[1] RIFLE';
       tabShotgun.textContent = '[2] SHOTGUN';
       if (tabRailgun) tabRailgun.textContent = '[3] RAILGUN';
+      if (tabGrenade) {
+        tabGrenade.classList.remove('hidden');
+        tabGrenade.textContent = '[4] GRENADE';
+        const glUnlocked = gameMode === 'practice' || metaState.glUnlocked;
+        tabGrenade.classList.toggle('locked', !glUnlocked);
+        tabGrenade.classList.toggle('active', player.weaponKey === 'grenade');
+      }
       tabRifle.classList.toggle('active', player.weaponKey === 'rifle');
       tabShotgun.classList.toggle('active', player.weaponKey === 'shotgun');
       if (tabRailgun) {
@@ -7913,8 +8340,80 @@
   // =========================================================
   const raycaster = new THREE.Raycaster();
 
+  // Player Grenade Launcher Projectiles (3D arcing explosive plasma grenades)
+  const playerGrenades = [];
+  function spawnPlayerGrenade(dmg) {
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+    const start = camera.position.clone().addScaledVector(dir, 0.9);
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xfb923c, emissiveIntensity: 2.0, roughness: 0.2 })
+    );
+    mesh.position.copy(start);
+    scene.add(mesh);
+    playerGrenades.push({
+      mesh,
+      pos: start,
+      vel: dir.multiplyScalar(28).add(new THREE.Vector3(0, 4.5, 0)),
+      dmg,
+      life: 2.8
+    });
+  }
+
+  function explodePlayerGrenade(g) {
+    scene.remove(g.mesh);
+    const blastRad = 6.8;
+    spawnShockwaveRing(new THREE.Vector3(g.pos.x, Math.max(0.18, g.pos.y), g.pos.z), blastRad, 0xf97316, false, 0);
+    spawnParticles(g.pos, 0xfb923c, 24);
+    SFX.shockwave();
+    let hitAny = false;
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const e = enemies[i];
+      if (e.hp <= 0) continue;
+      const d = e.group.position.distanceTo(g.pos);
+      if (d <= blastRad) {
+        const falloff = Math.max(0.45, 1 - d / (blastRad * 1.15));
+        const dealt = Math.round(g.dmg * falloff);
+        e.hp -= dealt;
+        e.hitFlash = 0.16;
+        hitAny = true;
+        spawnDamageNumber(e.group.position.clone().add(new THREE.Vector3(0, 1.7, 0)), dealt, 'crit');
+        if (gameMode === 'practice') recordPracticeDamage(dealt);
+        if (e.hp <= 0) killEnemy(e, true);
+      }
+    }
+    if (hitAny) { showHitmarker(true); SFX.hit(true); addStylePoints(14); }
+  }
+
+  function updateGrenades(dt) {
+    for (let i = playerGrenades.length - 1; i >= 0; i--) {
+      const g = playerGrenades[i];
+      g.life -= dt;
+      g.vel.y -= 22 * dt;
+      g.pos.addScaledVector(g.vel, dt);
+      g.mesh.position.copy(g.pos);
+      let hit = g.life <= 0 || g.pos.y <= 0.22;
+      if (!hit) {
+        for (const e of enemies) {
+          if (e.hp > 0 && e.group.position.distanceTo(g.pos) < 1.35) { hit = true; break; }
+        }
+      }
+      if (!hit) {
+        for (const c of colliders) {
+          if (g.pos.x > c.minX && g.pos.x < c.maxX && g.pos.z > c.minZ && g.pos.z < c.maxZ && g.pos.y < c.maxY) {
+            hit = true; break;
+          }
+        }
+      }
+      if (hit) {
+        explodePlayerGrenade(g);
+        playerGrenades.splice(i, 1);
+      }
+    }
+  }
+
   function switchWeapon(key) {
-    if (selectedClass === 'samurai') return;
+    if (selectedClass === 'samurai' || selectedClass === 'phantom') return;
     if (selectedChallenge === 'close_quarters' && key !== 'shotgun') {
       SFX.empty();
       addKillFeed('CLOSE QUARTERS: Hanya Shotgun yang aktif!');
@@ -7926,10 +8425,16 @@
       addKillFeed('RAILGUN TERKUNCI — Buka di Armory (60 🌱)');
       return;
     }
+    if (key === 'grenade' && gameMode !== 'practice' && !metaState.glUnlocked) {
+      SFX.empty();
+      addKillFeed('GRENADE LAUNCHER TERKUNCI — Buka di Armory (80 🌱)');
+      return;
+    }
     player.weaponKey = key;
     playerRifle.group.visible = key === 'rifle';
     playerShotgun.group.visible = key === 'shotgun';
     playerRailgun.group.visible = key === 'railgun';
+    if (playerGrenade) playerGrenade.group.visible = key === 'grenade';
     updateHUD();
   }
 
@@ -7981,15 +8486,30 @@
     player.fireCooldown = w.fireRate;
     player.recoilOffset = Math.min(0.18, player.recoilOffset + w.recoil);
 
+    // Ambush Crit: breaking Phantom Cloak by firing grants 2x damage on this volley!
+    const wasCloaked = player.cloakTimer > 0;
+    if (wasCloaked) {
+      player.cloakTimer = 0;
+      showStyleBanner('AMBUSH CRIT 2x!');
+    }
+
     const activeMuzzle = getActivePlayerMuzzle();
     const isRail = player.weaponKey === 'railgun';
-    muzzleLight.color.setHex(isRail ? 0x38bdf8 : 0xffc978);
+    const isGL = player.weaponKey === 'grenade';
+    muzzleLight.color.setHex(isRail ? 0x38bdf8 : (isGL ? 0xf97316 : 0xffc978));
     muzzlePeakIntensity = isFxOn(11) ? (isRail ? 2.4 : 2.1) : 1.35;
     muzzleLight.intensity = muzzlePeakIntensity;
     activeMuzzle.visible = true;
     activeMuzzle.scale.setScalar(1.0);
     if (isFxOn(11)) activeMuzzle.rotation.z = Math.random() * Math.PI * 2;
     muzzleMaxTimer = isRail ? 0.065 : 0.036;
+    if (isGL) {
+      SFX.shotgun(0.85);
+      spawnPlayerGrenade(w.damage * (wasCloaked ? 2 : 1));
+      if (player.ammo[player.weaponKey] === 0) startReload();
+      updateHUD();
+      return;
+    }
     muzzleTimer = muzzleMaxTimer;
 
     crosshair.classList.add('spread');
@@ -8168,6 +8688,15 @@
     scene.remove(enemy.group);
     if (enemy.laserLine) scene.remove(enemy.laserLine);
     enemies.splice(idx, 1);
+
+    // Rich Killfeed entry + Final-Kill Cinematic Slow-Mo!
+    const wTag = selectedClass === 'samurai' ? '⚔ KATANA' : (selectedClass === 'phantom' ? '🪝 DUAL SMG' : `🔫 ${BASE_WEAPONS[player.weaponKey]?.name || 'GUN'}`);
+    const eLabel = (enemy.type || 'ENEMY').toUpperCase();
+    addKillFeed(`${wTag} ☠ ${eLabel}${isHeadshot ? ' [CRIT]' : ''}`);
+    if (gameMode === 'roguelike' && enemies.length === 0) {
+      finalKillSlowMoTimer = 0.85;
+      showStyleBanner('FINAL KILL! SLOW-MO');
+    }
 
     // Practice Mode target dummy: schedule quick respawn, no wave logic
     if (enemy.type === 'dummy') {
@@ -8429,6 +8958,7 @@
       }
 
       if (e.type === 'boss') activeBoss = e;
+      if (adminState.freezeEnemies || player.cloakTimer > 0) continue;
 
       const toPlayer = playerFlat.clone().sub(new THREE.Vector3(pos.x, 0, pos.z));
       const dist = toPlayer.length();
@@ -8892,8 +9422,9 @@
     player.vel.set(0, 0, 0);
     player.horizVel.set(0, 0, 0);
     player.yaw = 0;
+    const isPhantom = selectedClass === 'phantom';
     player.pitch = 0;
-    player.maxHp = (isSamurai ? 80 : 100) + bonusHp;
+    player.maxHp = (isSamurai ? 80 : (isPhantom ? 85 : 100)) + bonusHp;
     player.hp = player.maxHp;
     player.level = 1;
     player.exp = 0;
@@ -8906,11 +9437,13 @@
     player.lastAirVelY = 0;
     player.landingDip = 0;
     player.landingDipVel = 0;
-    player.weaponKey = (!isSamurai && selectedChallenge === 'close_quarters') ? 'shotgun' : 'rifle';
+    player.weaponKey = isPhantom ? 'dualsmg' : ((!isSamurai && selectedChallenge === 'close_quarters') ? 'shotgun' : 'rifle');
     player.ammo = {
       rifle: getWeaponStats('rifle').maxAmmo,
       shotgun: getWeaponStats('shotgun').maxAmmo,
-      railgun: getWeaponStats('railgun').maxAmmo
+      railgun: getWeaponStats('railgun').maxAmmo,
+      grenade: getWeaponStats('grenade').maxAmmo,
+      dualsmg: getWeaponStats('dualsmg').maxAmmo
     };
     player.reloading = false;
     player.reloadTimer = 0;
@@ -8948,6 +9481,8 @@
     player.bladeStormTimer = 0;
     player.slashAnimTimer = 0;
     player.slashDir = 1;
+    player.cloakTimer = 0;
+    player.inspectTimer = 0;
     player.overclockWaves = 0;
     player.eyeHeight = PLAYER_EYE_HEIGHT;
     player.camRoll = 0;
@@ -8958,10 +9493,13 @@
     for (const k of Object.keys(activeBuffs)) delete activeBuffs[k];
     renderTimedBuffsHUD();
     if (momentumHudEl) momentumHudEl.classList.add('hidden');
-    playerRifle.group.visible = !isSamurai && player.weaponKey === 'rifle';
-    playerShotgun.group.visible = !isSamurai && player.weaponKey === 'shotgun';
+    playerRifle.group.visible = !isSamurai && !isPhantom && player.weaponKey === 'rifle';
+    playerShotgun.group.visible = !isSamurai && !isPhantom && player.weaponKey === 'shotgun';
     playerRailgun.group.visible = false;
+    if (playerGrenade) playerGrenade.group.visible = false;
+    if (playerDualSmg) playerDualSmg.group.visible = isPhantom;
     playerKatana.group.visible = isSamurai;
+    if (typeof applyWeaponSkin === 'function') applyWeaponSkin(metaState.activeSkin || 'default');
     playerLegsRig.visible = true;
 
     wave = 1;
@@ -9079,10 +9617,15 @@
     setBtn('btn-adm-ammo', '∞ INFINITE AMMO', adminState.infAmmo);
     setBtn('btn-adm-speed', '⚡ SUPER SPEED', adminState.superSpeed);
     setBtn('btn-adm-ohk', '💀 ONE-HIT KILL', adminState.oneHitKill);
+    setBtn('btn-adm-fly', '🛸 FLY / NOCLIP', adminState.flyMode);
+    setBtn('btn-adm-freeze', '❄ FREEZE ENEMIES', adminState.freezeEnemies);
+    setBtn('btn-adm-slowmo', '⏱ SLOW-MO', adminState.slowMo);
     const ghBtn = document.getElementById('btn-adm-map-gh');
     const offBtn = document.getElementById('btn-adm-map-off');
+    const roofBtn = document.getElementById('btn-adm-map-roof');
     if (ghBtn) ghBtn.classList.toggle('active', selectedMap === 'greenhouse');
     if (offBtn) offBtn.classList.toggle('active', selectedMap === 'office');
+    if (roofBtn) roofBtn.classList.toggle('active', selectedMap === 'rooftop');
   }
 
   function openAdminPanel() {
@@ -9215,7 +9758,7 @@
   });
   _admBind('btn-adm-seeds', () => {
     metaState.seeds = (metaState.seeds || 0) + 500;
-    if (typeof saveMeta === 'function') saveMeta();
+    if (typeof saveMetaState === 'function') saveMetaState();
     const ms = document.getElementById('menu-seeds');
     if (ms) ms.textContent = metaState.seeds;
     showBanner('+500 SUN SEEDS ADDED', 1.4);
@@ -9225,12 +9768,32 @@
     showBanner('SUPPLY POD DEPLOYED', 1.4);
   });
   _admBind('btn-adm-weapons', () => {
-    player.unlockedWeapons.rifle = true;
-    player.unlockedWeapons.shotgun = true;
-    player.unlockedWeapons.railgun = true;
+    metaState.railgunUnlocked = true;
+    metaState.glUnlocked = true;
+    if (typeof saveMetaState === 'function') saveMetaState();
     Object.keys(player.ammo).forEach(k => { player.ammo[k] = getWeaponStats(k).maxAmmo; });
     updateHUD();
     showBanner('ALL WEAPONS UNLOCKED', 1.4);
+  });
+  _admBind('btn-adm-fly', () => {
+    adminState.flyMode = !adminState.flyMode;
+    syncAdminButtons();
+    showBanner(`FLY / NOCLIP: ${adminState.flyMode ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-freeze', () => {
+    adminState.freezeEnemies = !adminState.freezeEnemies;
+    syncAdminButtons();
+    showBanner(`FREEZE ENEMIES: ${adminState.freezeEnemies ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-slowmo', () => {
+    adminState.slowMo = !adminState.slowMo;
+    syncAdminButtons();
+    showBanner(`CINEMATIC SLOW-MO: ${adminState.slowMo ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-boss', () => {
+    const bPos = findValidSpawnPos(18);
+    createEnemy('boss', bPos);
+    showBanner('BOSS SPAWNED!', 1.5);
   });
   _admBind('btn-adm-map-gh', () => {
     setActiveMap('greenhouse');
@@ -9241,6 +9804,11 @@
     setActiveMap('office');
     syncAdminButtons();
     showBanner('MAP: OFFICE', 1.4);
+  });
+  _admBind('btn-adm-map-roof', () => {
+    setActiveMap('rooftop');
+    syncAdminButtons();
+    showBanner('MAP: NEON ROOFTOP', 1.4);
   });
 
   // =========================================================
@@ -9273,6 +9841,11 @@
     if (e.code === 'Digit1') switchWeapon('rifle');
     if (e.code === 'Digit2') switchWeapon('shotgun');
     if (e.code === 'Digit3') switchWeapon('railgun');
+    if (e.code === 'Digit4') switchWeapon('grenade');
+    if (e.code === 'KeyV' && !e.repeat) {
+      player.inspectTimer = 1.15;
+      SFX.pickup();
+    }
     if (e.code === 'KeyE' && !e.repeat) triggerAirDash();
     if (e.code === 'KeyQ' && !e.repeat) triggerBulletTime();
     if (e.code === 'KeyF' && !e.repeat) triggerParry();
@@ -9554,8 +10127,68 @@
   // =========================================================
   const clock = new THREE.Clock();
 
+  // Phantom Grappling Hook state & 3D neon tether line
+  const grappleState = { active: false, anchor: new THREE.Vector3(), timer: 0 };
+  const grappleLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  const grappleLineMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.92 });
+  const grappleLine = new THREE.Line(grappleLineGeo, grappleLineMat);
+  grappleLine.visible = false;
+  grappleLine.frustumCulled = false;
+  scene.add(grappleLine);
+
+  function triggerGrapple() {
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+    raycaster.set(camera.position, dir);
+    raycaster.far = 48;
+    const hits = raycaster.intersectObjects(worldMeshes, false);
+    if (hits.length === 0) {
+      SFX.empty();
+      showStyleBanner('NO GRAPPLE SURFACE!');
+      return;
+    }
+    grappleState.active = true;
+    grappleState.anchor.copy(hits[0].point);
+    grappleState.timer = 0.72;
+    player.dashCooldown = 3.2;
+    player.onGround = false;
+    grappleLine.visible = true;
+    SFX.dash();
+    spawnParticles(hits[0].point, 0x22d3ee, 10);
+    showStyleBanner('GRAPPLE HOOK!');
+    addStylePoints(12);
+  }
+
+  function updateGrapple(dt) {
+    if (!grappleState.active) {
+      grappleLine.visible = false;
+      return;
+    }
+    grappleState.timer -= dt;
+    const toAnchor = grappleState.anchor.clone().sub(player.pos);
+    const dist = toAnchor.length();
+    if (grappleState.timer <= 0 || dist < 3.0) {
+      grappleState.active = false;
+      grappleLine.visible = false;
+      player.vel.y = Math.max(player.vel.y, 7.5);
+      return;
+    }
+    const pull = toAnchor.normalize().multiplyScalar(32 * mods.moveSpeedMult);
+    player.horizVel.set(pull.x, 0, pull.z);
+    player.vel.y = pull.y + 3.2;
+    player.onGround = false;
+    const startPt = camera.position.clone().add(new THREE.Vector3(0, -0.25, 0));
+    const posAttr = grappleLine.geometry.attributes.position;
+    posAttr.setXYZ(0, startPt.x, startPt.y, startPt.z);
+    posAttr.setXYZ(1, grappleState.anchor.x, grappleState.anchor.y, grappleState.anchor.z);
+    posAttr.needsUpdate = true;
+  }
+
   function triggerAirDash() {
     if (gameState !== 'playing' || player.dashCooldown > 0) return;
+    if (selectedClass === 'phantom') {
+      triggerGrapple();
+      return;
+    }
     const isSamurai = selectedClass === 'samurai';
     player.dashCooldown = isSamurai ? (selectedChallenge === 'close_quarters' ? 3.0 : 4.0) : 4.5;
     player.dashTimer = isSamurai ? 0.22 : 0.20;
@@ -9600,6 +10233,16 @@
       addStylePoints(14);
       return;
     }
+    if (selectedClass === 'phantom') {
+      player.bulletTimeCooldown = 11.5;
+      player.cloakTimer = 5.5;
+      player.momentumBonus = Math.min(MAX_MOMENTUM_BONUS, player.momentumBonus + 3.0);
+      player.momentumTimer = 5.5;
+      SFX.buffOrb();
+      showStyleBanner('PHANTOM CLOAK! (INVISIBLE + 2x AMBUSH CRIT)');
+      addStylePoints(14);
+      return;
+    }
     player.bulletTimeCooldown = 10.0;
     player.bulletTimeTimer = 2.6;
     SFX.bulletTime();
@@ -9608,8 +10251,9 @@
 
   function updateSkillsHUD() {
     const isSamurai = selectedClass === 'samurai';
-    if (skillDashNameEl) skillDashNameEl.textContent = isSamurai ? 'IAI BLINK' : 'AIR DASH';
-    if (skillBtNameEl) skillBtNameEl.textContent = isSamurai ? 'BLADE STORM' : 'BULLET TIME';
+    const isPhantom = selectedClass === 'phantom';
+    if (skillDashNameEl) skillDashNameEl.textContent = isSamurai ? 'IAI BLINK' : (isPhantom ? 'GRAPPLE' : 'AIR DASH');
+    if (skillBtNameEl) skillBtNameEl.textContent = isSamurai ? 'BLADE STORM' : (isPhantom ? 'CLOAK' : 'BULLET TIME');
     if (skillParryKeyEl) skillParryKeyEl.textContent = isSamurai ? 'F/R' : 'F';
     if (skillParryNameEl) skillParryNameEl.textContent = isSamurai ? 'DEFLECT' : 'PARRY';
 
@@ -9708,7 +10352,33 @@
     if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
     if (player.bladeStormTimer > 0) player.bladeStormTimer = Math.max(0, player.bladeStormTimer - dt);
     if (player.slashAnimTimer > 0) player.slashAnimTimer = Math.max(0, player.slashAnimTimer - dt);
+    if (player.cloakTimer > 0) player.cloakTimer = Math.max(0, player.cloakTimer - dt);
+    if (player.inspectTimer > 0) player.inspectTimer = Math.max(0, player.inspectTimer - dt);
     if (player.bhopStreak >= 5) unlockAchievement('bhop_master');
+
+    // Admin Sandbox: Fly / Noclip Mode (WASD + Space up + Shift/C down)
+    if (adminState.flyMode) {
+      const flySpd = 24 * mods.moveSpeedMult;
+      const lookFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+      const lookRgt = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+      const moveVec = new THREE.Vector3();
+      if (moveForward !== 0) moveVec.addScaledVector(lookFwd, moveForward);
+      if (moveRight !== 0) moveVec.addScaledVector(lookRgt, moveRight);
+      if (keys['Space']) moveVec.y += 1;
+      if (crouchHeld || sprintHeld) moveVec.y -= 1;
+      if (moveVec.lengthSq() > 0.001) moveVec.normalize().multiplyScalar(flySpd * dt);
+      player.pos.add(moveVec);
+      player.pos.y = Math.max(1.2, Math.min(34, player.pos.y));
+      player.vel.set(0, 0, 0);
+      player.horizVel.set(0, 0, 0);
+      player.onGround = false;
+      camera.position.copy(player.pos);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = player.yaw;
+      camera.rotation.x = player.pitch;
+      camera.rotation.z = 0;
+      return;
+    }
 
     // Samurai Iai Blink Slash damages enemies along dash path!
     if (selectedClass === 'samurai' && player.dashTimer > 0) {
@@ -10128,9 +10798,18 @@
     weaponGroup.position.x += (targetX + bobX - weaponGroup.position.x) * Math.min(1, dt * 16);
     weaponGroup.position.y += (targetY - bobY - weaponGroup.position.y) * Math.min(1, dt * 16);
     weaponGroup.position.z += (targetZ - weaponGroup.position.z) * Math.min(1, dt * 20);
-    weaponGroup.rotation.x = player.reloading ? -0.55 : player.recoilOffset * 1.4;
-    const targetWeaponRoll = player.wallRunning ? -player.wallSide * 0.18 : (player.sliding ? -0.22 : 0);
-    weaponGroup.rotation.z += (targetWeaponRoll - weaponGroup.rotation.z) * Math.min(1, dt * 12);
+    if (player.inspectTimer > 0) {
+      const p = 1 - (player.inspectTimer / 1.15);
+      const spin = Math.sin(p * Math.PI);
+      weaponGroup.rotation.x = spin * 0.42;
+      weaponGroup.rotation.y = Math.sin(p * Math.PI * 2) * 0.58;
+      weaponGroup.rotation.z = -spin * 0.52;
+    } else {
+      weaponGroup.rotation.x = player.reloading ? -0.55 : player.recoilOffset * 1.4;
+      weaponGroup.rotation.y += (0 - weaponGroup.rotation.y) * Math.min(1, dt * 14);
+      const targetWeaponRoll = player.wallRunning ? -player.wallSide * 0.18 : (player.sliding ? -0.22 : 0);
+      weaponGroup.rotation.z += (targetWeaponRoll - weaponGroup.rotation.z) * Math.min(1, dt * 12);
+    }
 
     updatePlayerBody(dt);
 
@@ -10154,6 +10833,8 @@
         playerRifle.muzzle.visible = false;
         playerShotgun.muzzle.visible = false;
         playerRailgun.muzzle.visible = false;
+        if (playerGrenade) playerGrenade.muzzle.visible = false;
+        if (playerDualSmg) { playerDualSmg.muzzleL.visible = false; playerDualSmg.muzzleR.visible = false; }
       } else {
         // Soft quadratic fade-out so flash never snaps harshly under shadows
         const tNorm = Math.max(0, muzzleTimer / muzzleMaxTimer);
@@ -10359,10 +11040,16 @@
         renderFrame();
         return;
       }
-      const worldScale = player.bulletTimeTimer > 0 ? 0.32 : 1.0;
+      if (finalKillSlowMoTimer > 0) finalKillSlowMoTimer = Math.max(0, finalKillSlowMoTimer - dt);
+      const worldScale = finalKillSlowMoTimer > 0
+        ? 0.25
+        : (adminState.slowMo ? 0.35 : (player.bulletTimeTimer > 0 ? 0.32 : 1.0));
       const worldDt = dt * worldScale;
 
       updatePlayer(dt);
+      updateGrapple(dt);
+      updateGrenades(worldDt);
+      updateRooftopRain(dt);
       updateSlashWaves(dt);
       updateJumpPads(dt);
       const enemyDt = worldDt * (activeMutator && activeMutator.id === 'blood_moon' ? 1.22 : 1.0);

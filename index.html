@@ -169,10 +169,11 @@
         <span id="tab-rifle" class="weapon-tab active">[1] RIFLE</span>
         <span id="tab-shotgun" class="weapon-tab">[2] SHOTGUN</span>
         <span id="tab-railgun" class="weapon-tab locked">[3] RAILGUN</span>
+        <span id="tab-grenade" class="weapon-tab locked">[4] GRENADE</span>
       </div>
       <div class="ammo-readout">
         <span id="ammo-cur" class="ammo-big">30</span>
-        <span class="ammo-sep">/</span>
+        <span id="ammo-sep" class="ammo-sep">/</span>
         <span id="ammo-max" class="ammo-sub">30</span>
       </div>
       <div id="reload-hint" class="reload-hint hidden">RELOADING...</div>
@@ -184,7 +185,7 @@
     <div class="card menu-card">
       <div class="badge">3D MOVEMENT ROGUELIKE FPS</div>
       <h1>SUNLIT GREENHOUSE</h1>
-      <p class="subtitle">Pilih Class & Challenge, rangkai Style Rank hingga S+, tangkis peluru musuh, dan kuasai rumah kaca!</p>
+      <p class="subtitle">Pilih Class, Map & Challenge, rangkai Style Rank hingga S+, tangkis peluru musuh, dan kuasai arena!</p>
 
       <div class="menu-meta-row">
         <div class="best-score-box">HIGH SCORE: <span id="menu-best">0</span></div>
@@ -198,25 +199,35 @@
             <span class="class-title">🔫 SOLDIER</span>
             <span class="class-tag">RANGED</span>
           </div>
-          <div class="class-skills">[E] Air Dash • [Q] Bullet Time • [F] Tactical Parry</div>
-          <div class="class-pros">+ 100 HP, Rifle/Shotgun/Railgun, akurat jarak jauh</div>
-          <div class="class-cons">− Speed standar & perlu reload peluru</div>
+          <div class="class-skills">[E] Air Dash • [Q] Bullet Time • [F] Parry</div>
+          <div class="class-pros">+ 100 HP, 4 Senjata (Rifle/SG/Rail/GL)</div>
+          <div class="class-cons">− Speed standar & perlu reload</div>
         </button>
         <button type="button" class="class-card" data-class="samurai">
           <div class="class-head">
             <span class="class-title">⚔ SAMURAI</span>
             <span class="class-tag samurai-tag">KATANA</span>
           </div>
-          <div class="class-skills">[E] Iai Blink Slash • [Q] Blade Storm • [RMB/F] Deflect</div>
-          <div class="class-pros">+ Slash jauh tanpa reload, +18% Speed, Tangkis 3.5x + Heal</div>
-          <div class="class-cons">− 80 HP (lebih rapuh) & tanpa hitscan sniper</div>
+          <div class="class-skills">[E] Iai Blink • [Q] Blade Storm • [RMB/F] Deflect</div>
+          <div class="class-pros">+ Slash jauh tanpa reload, +18% Speed, Deflect Heal</div>
+          <div class="class-cons">− 80 HP & tanpa hitscan jarak jauh</div>
+        </button>
+        <button type="button" class="class-card" data-class="phantom">
+          <div class="class-head">
+            <span class="class-title">🪝 PHANTOM</span>
+            <span class="class-tag phantom-tag">GRAPPLE</span>
+          </div>
+          <div class="class-skills">[E] Grapple Hook • [Q] Cloak • [F] Parry</div>
+          <div class="class-pros">+ Dual SMG cepat, ayun bebas, Ambush Crit 2x</div>
+          <div class="class-cons">− 85 HP & spread jarak jauh lebih lebar</div>
         </button>
       </div>
 
       <!-- Map Selector -->
       <div class="map-selector" id="map-selector">
-        <button type="button" class="map-btn active" data-map="greenhouse">🌿 MAP: GREENHOUSE</button>
-        <button type="button" class="map-btn" data-map="office">🏢 MAP: OFFICE</button>
+        <button type="button" class="map-btn active" data-map="greenhouse">🌿 GREENHOUSE</button>
+        <button type="button" class="map-btn" data-map="office">🏢 OFFICE</button>
+        <button type="button" class="map-btn" data-map="rooftop">🌃 NEON ROOFTOP</button>
       </div>
 
       <!-- Challenge Mode Selector -->
@@ -241,9 +252,9 @@
         <div><kbd>W A S D</kbd> Bergerak • <kbd>Shift+C</kbd> Slide</div>
         <div><kbd>Space+Shift+C</kbd> B-Hop Streak</div>
         <div><kbd>LMB / RMB</kbd> Tembak/Slash • ADS/Deflect</div>
-        <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> Senjata • <kbd>F</kbd> Melee/Parry</div>
+        <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Senjata • <kbd>V</kbd> Inspect • <kbd>F</kbd> Parry</div>
         <div><kbd>E</kbd> / <kbd>Q</kbd> Class Skills • <kbd>G</kbd> Supply Pod</div>
-        <div><kbd>R</kbd> Reload • <kbd>M</kbd> SFX • <kbd>ESC</kbd> Pause</div>
+        <div><kbd>R</kbd> Reload • <kbd>M</kbd> SFX • <kbd>`</kbd> Admin • <kbd>ESC</kbd> Pause</div>
       </div>
     </div>
   </div>
@@ -421,12 +432,16 @@
       <div id="admin-controls-view" class="hidden">
         <div class="badge level-badge">ADMIN ACCESS GRANTED</div>
         <h2>⚡ ADMIN CONTROL PANEL</h2>
-        <div class="admin-section-label">CHEAT TOGGLES</div>
+        <div class="admin-section-label">CHEAT &amp; SANDBOX TOGGLES</div>
         <div class="admin-grid">
           <button type="button" id="btn-adm-god" class="admin-btn">🛡 GOD MODE: OFF</button>
           <button type="button" id="btn-adm-ammo" class="admin-btn">∞ INFINITE AMMO: OFF</button>
           <button type="button" id="btn-adm-speed" class="admin-btn">⚡ SUPER SPEED: OFF</button>
           <button type="button" id="btn-adm-ohk" class="admin-btn">💀 ONE-HIT KILL: OFF</button>
+          <button type="button" id="btn-adm-fly" class="admin-btn">🛸 FLY / NOCLIP: OFF</button>
+          <button type="button" id="btn-adm-freeze" class="admin-btn">❄ FREEZE ENEMIES: OFF</button>
+          <button type="button" id="btn-adm-slowmo" class="admin-btn">⏱ SLOW-MO: OFF</button>
+          <button type="button" id="btn-adm-boss" class="admin-btn">👹 SPAWN BOSS</button>
         </div>
         <div class="admin-section-label">INSTANT ACTIONS</div>
         <div class="admin-grid">
@@ -440,9 +455,10 @@
           <button type="button" id="btn-adm-weapons" class="admin-btn">🔫 UNLOCK ALL WEAPONS</button>
         </div>
         <div class="admin-section-label">QUICK MAP SWITCH</div>
-        <div class="admin-grid">
-          <button type="button" id="btn-adm-map-gh" class="admin-btn">🌿 MAP: GREENHOUSE</button>
-          <button type="button" id="btn-adm-map-off" class="admin-btn">🏢 MAP: OFFICE</button>
+        <div class="admin-grid admin-grid-3">
+          <button type="button" id="btn-adm-map-gh" class="admin-btn">🌿 GREENHOUSE</button>
+          <button type="button" id="btn-adm-map-off" class="admin-btn">🏢 OFFICE</button>
+          <button type="button" id="btn-adm-map-roof" class="admin-btn">🌃 ROOFTOP</button>
         </div>
         <div class="btn-row" style="margin-top: 14px;">
           <button type="button" id="btn-adm-lock" class="btn-secondary">🔒 LOCK</button>

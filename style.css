@@ -2276,3 +2276,30 @@ kbd {
   color: #052e16;
   box-shadow: 0 0 12px rgba(74, 222, 128, 0.35);
 }
+
+.admin-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.map-selector {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.class-selector {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.menu-card {
+  max-width: 680px;
+}
+
+.phantom-tag {
+  background: linear-gradient(135deg, #06b6d4, #a855f7);
+  color: #ffffff;
+}
+
+@media (max-width: 680px) {
+  .class-selector, .map-selector, .admin-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
