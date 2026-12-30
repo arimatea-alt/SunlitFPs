@@ -163,6 +163,8 @@
 
   const radarCanvas = document.getElementById('radar');
   const radarCtx = radarCanvas.getContext('2d');
+  const radarLabelEl = document.querySelector('.radar-label');
+  const mapSelector = document.getElementById('map-selector');
 
   // =========================================================
   // PERSISTENT USER SETTINGS & META-PROGRESSION (SUN SEEDS)
@@ -1421,7 +1423,10 @@
           uBloomStrength: { value: USE_BLOOM ? 0.72 : 0.0 },
           uExposure: { value: renderer.toneMappingExposure },
           uUseToneMap: { value: isBaseline ? 0.0 : 1.0 },
-          uUseHueAcesGrade: { value: USE_HDR_ACES ? 1.0 : 0.0 }
+          uUseHueAcesGrade: { value: USE_HDR_ACES ? 1.0 : 0.0 },
+          uTexelSize: { value: new THREE.Vector2(1.0 / w, 1.0 / h) },
+          uSharpen: { value: 0.0 },
+          uOfficeGrade: { value: 0.0 }
         },
         vertexShader: fsVert,
         fragmentShader: `
@@ -1432,6 +1437,9 @@
           uniform float uExposure;
           uniform float uUseToneMap;
           uniform float uUseHueAcesGrade;
+          uniform vec2 uTexelSize;
+          uniform float uSharpen;
+          uniform float uOfficeGrade;
           in vec2 vUv;
           out vec4 fragColor;
 
@@ -1489,6 +1497,30 @@
             return clamp(c, 0.0, 1.0);
           }
 
+          // Warm Architectural Cinematic Grade for Office Map (golden tungsten highlights, deep warm espresso shadows, filmic vignette)
+          vec3 applyOfficeCinematicGrade(vec3 c, vec2 uv) {
+            float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float shadowMask = 1.0 - smoothstep(0.05, 0.46, luma);
+            float highlightMask = smoothstep(0.38, 0.90, luma);
+
+            // Warm golden-amber highlights + rich sculpted warm-espresso shadows
+            c += vec3(0.005, 0.003, 0.001) * shadowMask;
+            c *= mix(vec3(1.0), vec3(0.97, 0.94, 0.91), shadowMask * 0.65);
+            c *= mix(vec3(1.0), vec3(1.09, 1.015, 0.89), highlightMask * 0.88);
+
+            // Crisp cinematic contrast S-curve + warm micro-saturation
+            float postLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+            c = mix(vec3(postLuma), c, 1.0 + 0.14 * (1.0 - sat));
+            c = mix(c, c * c * (3.0 - 2.0 * c), 0.20);
+
+            // Subtle cinema lens vignette
+            vec2 dv = uv - vec2(0.5);
+            float vig = 1.0 - smoothstep(0.34, 0.88, dot(dv, dv) * 1.45) * 0.26;
+            c *= vig;
+            return clamp(c, 0.0, 1.0);
+          }
+
           vec3 linearToSRGB(vec3 c) {
             vec3 lo = c * 12.92;
             vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
@@ -1497,15 +1529,25 @@
 
           void main() {
             vec3 hdr = texture(tHdrScene, vUv).rgb;
+            if (uSharpen > 0.001) {
+              vec3 n = texture(tHdrScene, vUv + vec2(0.0, uTexelSize.y)).rgb;
+              vec3 s = texture(tHdrScene, vUv - vec2(0.0, uTexelSize.y)).rgb;
+              vec3 e = texture(tHdrScene, vUv + vec2(uTexelSize.x, 0.0)).rgb;
+              vec3 w = texture(tHdrScene, vUv - vec2(uTexelSize.x, 0.0)).rgb;
+              vec3 blur = (n + s + e + w) * 0.25;
+              vec3 detail = clamp(hdr - blur, vec3(-0.35), vec3(0.35));
+              hdr = max(vec3(0.0), hdr + detail * uSharpen);
+            }
             vec3 bloom = texture(tBloom, vUv).rgb;
             vec3 col = hdr + bloom * uBloomStrength;
             if (uUseToneMap > 0.5) {
               vec3 exposed = col * uExposure;
               if (uUseHueAcesGrade > 0.5) {
                 col = acesHuePreserving(exposed);
-                col = applyBotanicalGrade(col);
+                col = (uOfficeGrade > 0.5) ? applyOfficeCinematicGrade(col, vUv) : applyBotanicalGrade(col);
               } else {
                 col = acesFilm(exposed);
+                if (uOfficeGrade > 0.5) col = applyOfficeCinematicGrade(col, vUv);
               }
               col = linearToSRGB(col);
             }
@@ -1561,6 +1603,7 @@
   }
 
   function renderWaterReflection() {
+    if (typeof selectedMap !== 'undefined' && selectedMap !== 'greenhouse') return;
     if (!USE_PLANAR_WATER || !fountainWaterMesh || !fountainWaterMat || !waterReflectRT) return;
     if (camera.position.y <= WATER_Y + 0.05) return;
 
@@ -3877,7 +3920,828 @@
     innerCrates.forEach(c => addSolidBox(c.x, c.h / 2, c.z, c.w, c.h, c.d, sharedWoodMat, true));
   }
 
+  const greenhouseMapGroup = new THREE.Group();
+  const _ghSceneStart = scene.children.length;
   buildGreenhouse();
+  const _ghAdded = scene.children.slice(_ghSceneStart);
+  for (let i = 0; i < _ghAdded.length; i++) greenhouseMapGroup.add(_ghAdded[i]);
+  scene.add(greenhouseMapGroup);
+  const greenhouseWorldMeshes = worldMeshes.slice();
+  const greenhouseColliders = colliders.slice();
+
+  // =========================================================
+  // NEW MAP: MODERN CORPORATE OFFICE ARENA (112 x 112)
+  // =========================================================
+  const officeMapGroup = new THREE.Group();
+  const officeWorldMeshes = [];
+  const officeColliders = [];
+
+  function createOfficeFloorTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    // Clean corporate carpet-tile base
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let ty = 0; ty < 4; ty++) {
+      for (let tx = 0; tx < 4; tx++) {
+        const alt = (tx + ty) % 2 === 0;
+        ctx.fillStyle = alt ? '#364559' : '#2e3c4e';
+        ctx.fillRect(tx * 128 + 2, ty * 128 + 2, 124, 124);
+        // Subtle woven carpet grain
+        ctx.fillStyle = alt ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.04)';
+        for (let s = 4; s < 124; s += 6) {
+          if (alt) ctx.fillRect(tx * 128 + s, ty * 128 + 2, 2, 124);
+          else ctx.fillRect(tx * 128 + 2, ty * 128 + s, 124, 2);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(14, 14);
+    tex.anisotropy = 8;
+    if (!isBaseline) tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  const officeAmbientLight = new THREE.AmbientLight(0xffdfb8, 0);
+  officeAmbientLight.layers.enable(POST_AO_LAYER);
+  scene.add(officeAmbientLight);
+
+  function buildOfficeMap() {
+    const maxAniso = Math.min(16, (renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 8);
+    const prepOfficeTex = (canvas, rx = 1, ry = 1, isColor = true) => {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(rx, ry);
+      tex.anisotropy = maxAniso;
+      if (isColor && !isBaseline) tex.encoding = THREE.sRGBEncoding;
+      return tex;
+    };
+
+    // --- Procedural PBR Textures for EVERY Office Part ---
+    // 1. Warm Woven Corporate Carpet Tiles (Color + Bump)
+    const makeCarpetPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#3b3530'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+      for (let ty = 0; ty < 2; ty++) {
+        for (let tx = 0; tx < 2; tx++) {
+          const ox = tx * 256, oy = ty * 256;
+          const alt = (tx + ty) % 2 === 0;
+          cc.fillStyle = alt ? '#413b35' : '#38332e';
+          cc.fillRect(ox + 2, oy + 2, 252, 252);
+          // Fine directional weave threads
+          for (let i = 0; i < 252; i += 4) {
+            cc.fillStyle = alt ? 'rgba(255,244,230,0.045)' : 'rgba(20,16,12,0.06)';
+            bc.fillStyle = (i % 8 === 0) ? '#9c9c9c' : '#686868';
+            if (alt) {
+              cc.fillRect(ox + 2, oy + 2 + i, 252, 1.5);
+              bc.fillRect(ox + 2, oy + 2 + i, 252, 2);
+            } else {
+              cc.fillRect(ox + 2 + i, oy + 2, 1.5, 252);
+              bc.fillRect(ox + 2 + i, oy + 2, 2, 252);
+            }
+          }
+          // Subtle warm fleck fibers
+          for (let f = 0; f < 320; f++) {
+            const fx = ox + 4 + ((f * 73 + tx * 31) % 248);
+            const fy = oy + 4 + ((f * 137 + ty * 59) % 248);
+            cc.fillStyle = (f % 3 === 0) ? 'rgba(225,204,178,0.09)' : 'rgba(22,18,14,0.12)';
+            cc.fillRect(fx, fy, 2, 2);
+          }
+          // Crisp tile seam
+          cc.strokeStyle = 'rgba(18,14,10,0.45)'; cc.lineWidth = 3;
+          cc.strokeRect(ox + 1.5, oy + 1.5, 253, 253);
+          bc.strokeStyle = '#303030'; bc.lineWidth = 4;
+          bc.strokeRect(ox + 1.5, oy + 1.5, 253, 253);
+        }
+      }
+      return { map: prepOfficeTex(colC, 16, 16, true), bump: prepOfficeTex(bmpC, 16, 16, false) };
+    };
+
+    // 2. Warm Polished Terrazzo / Travertine Corridor Floor (Color + Bump)
+    const makeTerrazzoPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#ddd2c2'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#909090'; bc.fillRect(0, 0, 512, 512);
+      // Warm travertine subtle veining
+      for (let v = 0; v < 26; v++) {
+        cc.strokeStyle = (v % 2 === 0) ? 'rgba(176,154,128,0.16)' : 'rgba(255,248,236,0.22)';
+        cc.lineWidth = 2 + (v % 4);
+        cc.beginPath();
+        const y0 = (v * 23) % 512;
+        cc.moveTo(0, y0);
+        cc.bezierCurveTo(170, y0 + 18, 340, y0 - 16, 512, y0 + 8);
+        cc.stroke();
+      }
+      // Terrazzo marble aggregate chips
+      const chipCols = ['#b59c80', '#8c7660', '#efe5d6', '#695848', '#c9b398'];
+      for (let k = 0; k < 520; k++) {
+        const cx = (k * 97 + 19) % 504;
+        const cy = (k * 163 + 41) % 504;
+        const sz = 2 + (k % 6);
+        cc.fillStyle = chipCols[k % chipCols.length];
+        cc.fillRect(cx, cy, sz, sz * 0.75);
+        bc.fillStyle = (k % 2 === 0) ? '#a6a6a6' : '#7a7a7a';
+        bc.fillRect(cx, cy, sz, sz * 0.75);
+      }
+      // Large architectural tile grout lines
+      cc.strokeStyle = 'rgba(92,78,64,0.38)'; cc.lineWidth = 3;
+      bc.strokeStyle = '#383838'; bc.lineWidth = 4;
+      [0, 256].forEach(p => {
+        cc.strokeRect(p + 1, 1, 254, 254); cc.strokeRect(p + 1, 257, 254, 254);
+        bc.strokeRect(p + 1, 1, 254, 254); bc.strokeRect(p + 1, 257, 254, 254);
+      });
+      return { map: prepOfficeTex(colC, 3, 18, true), bump: prepOfficeTex(bmpC, 3, 18, false) };
+    };
+
+    // 3. Closed Acoustic Suspended Ceiling Tiles (2x2 T-bar grid + micro-perforations)
+    const makeCeilingPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#e7dfd3'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#929292'; bc.fillRect(0, 0, 512, 512);
+      for (let ty = 0; ty < 2; ty++) {
+        for (let tx = 0; tx < 2; tx++) {
+          const ox = tx * 256, oy = ty * 256;
+          cc.fillStyle = ((tx + ty) % 2 === 0) ? '#ebe3d7' : '#e5ddd1';
+          cc.fillRect(ox + 6, oy + 6, 244, 244);
+          // Fine acoustic micro-perforations
+          for (let p = 0; p < 420; p++) {
+            const px = ox + 12 + ((p * 67 + tx * 29) % 232);
+            const py = oy + 12 + ((p * 113 + ty * 47) % 232);
+            cc.fillStyle = 'rgba(92,82,70,0.16)';
+            cc.fillRect(px, py, 2, 2);
+            bc.fillStyle = '#525252';
+            bc.fillRect(px, py, 2, 2);
+          }
+          // Recessed T-bar aluminum grid
+          cc.strokeStyle = '#9a9084'; cc.lineWidth = 10;
+          cc.strokeRect(ox + 5, oy + 5, 246, 246);
+          cc.strokeStyle = '#4a443e'; cc.lineWidth = 2;
+          cc.strokeRect(ox + 10, oy + 10, 236, 236);
+          bc.strokeStyle = '#d4d4d4'; bc.lineWidth = 10;
+          bc.strokeRect(ox + 5, oy + 5, 246, 246);
+        }
+      }
+      return { map: prepOfficeTex(colC, 18, 18, true), bump: prepOfficeTex(bmpC, 18, 18, false) };
+    };
+
+    // 4. Poured Warm Architectural Concrete Columns (Color + Bump)
+    const makeConcretePair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#9a9288'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+      // Board-formed horizontal formwork bands
+      for (let y = 0; y < 512; y += 64) {
+        cc.fillStyle = (y % 128 === 0) ? 'rgba(255,248,238,0.06)' : 'rgba(30,24,18,0.06)';
+        cc.fillRect(0, y, 512, 64);
+        cc.fillStyle = 'rgba(42,36,30,0.28)'; cc.fillRect(0, y, 512, 2);
+        bc.fillStyle = '#444444'; bc.fillRect(0, y, 512, 3);
+      }
+      // Fine aggregate speckle
+      for (let i = 0; i < 1600; i++) {
+        const x = (i * 89 + 13) % 512;
+        const y = (i * 151 + 29) % 512;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(255,250,242,0.08)' : 'rgba(34,28,22,0.10)';
+        cc.fillRect(x, y, 2, 2);
+        bc.fillStyle = (i % 2 === 0) ? '#9a9a9a' : '#646464';
+        bc.fillRect(x, y, 2, 2);
+      }
+      // Architectural tie-rod holes
+      [128, 384].forEach(hx => {
+        [96, 224, 352, 480].forEach(hy => {
+          cc.fillStyle = '#5c554e'; cc.beginPath(); cc.arc(hx, hy, 5, 0, Math.PI * 2); cc.fill();
+          bc.fillStyle = '#202020'; bc.beginPath(); bc.arc(hx, hy, 5, 0, Math.PI * 2); bc.fill();
+        });
+      });
+      return { map: prepOfficeTex(colC, 1, 3, true), bump: prepOfficeTex(bmpC, 1, 3, false) };
+    };
+
+    // 5. Warm Architectural Plaster Drywall Sill Walls (Color + Bump)
+    const makeWallPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#ded4c6'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#848484'; bc.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 1400; i++) {
+        const x = (i * 71) % 512, y = (i * 139) % 512;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(255,250,240,0.07)' : 'rgba(90,78,64,0.06)';
+        cc.fillRect(x, y, 3, 2);
+        bc.fillStyle = (i % 2 === 0) ? '#929292' : '#747474';
+        bc.fillRect(x, y, 3, 2);
+      }
+      // Vertical architectural wall panel seams & dark bronze baseboard
+      cc.strokeStyle = 'rgba(110,98,84,0.28)'; cc.lineWidth = 2;
+      [128, 256, 384].forEach(x => { cc.beginPath(); cc.moveTo(x, 0); cc.lineTo(x, 512); cc.stroke(); });
+      cc.fillStyle = '#332d28'; cc.fillRect(0, 448, 512, 64);
+      bc.fillStyle = '#b4b4b4'; bc.fillRect(0, 448, 512, 64);
+      return { map: prepOfficeTex(colC, 10, 1, true), bump: prepOfficeTex(bmpC, 10, 1, false) };
+    };
+
+    // 6. Brushed Dark Bronze-Steel Mullions & Frames (Color + Bump)
+    const makeMetalPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#262320'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 2) {
+        cc.fillStyle = (y % 4 === 0) ? 'rgba(255,240,220,0.06)' : 'rgba(0,0,0,0.08)';
+        cc.fillRect(0, y, 256, 1);
+        bc.fillStyle = (y % 4 === 0) ? '#969696' : '#6c6c6c';
+        bc.fillRect(0, y, 256, 1);
+      }
+      return { map: prepOfficeTex(colC, 2, 2, true), bump: prepOfficeTex(bmpC, 2, 2, false) };
+    };
+
+    // 7. Woven Acoustic Cubicle Fabric (Color + Bump)
+    const makeFabricPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#6c655e'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 4) {
+        for (let x = 0; x < 256; x += 4) {
+          const chk = ((x + y) >> 2) % 2 === 0;
+          cc.fillStyle = chk ? 'rgba(245,235,220,0.10)' : 'rgba(28,22,18,0.12)';
+          cc.fillRect(x, y, 3, 3);
+          bc.fillStyle = chk ? '#a2a2a2' : '#5e5e5e';
+          bc.fillRect(x, y, 3, 3);
+        }
+      }
+      // Sleek dark metal top & bottom acoustic trim
+      cc.fillStyle = '#2d2926'; cc.fillRect(0, 0, 256, 14); cc.fillRect(0, 242, 256, 14);
+      bc.fillStyle = '#c8c8c8'; bc.fillRect(0, 0, 256, 14); bc.fillRect(0, 242, 256, 14);
+      return { map: prepOfficeTex(colC, 2, 1, true), bump: prepOfficeTex(bmpC, 2, 1, false) };
+    };
+
+    // 8. Rich Wood Grain Generator (Honey Oak Desks & Espresso Walnut Table)
+    const makeWoodPair = (baseHex, grainHex, hiHex, rx = 2, ry = 1) => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = baseHex; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 140; i++) {
+        const y = (i * 3.7) % 512;
+        cc.strokeStyle = (i % 3 === 0) ? hiHex : grainHex;
+        cc.lineWidth = 1.2 + (i % 3);
+        cc.beginPath();
+        cc.moveTo(0, y);
+        cc.bezierCurveTo(170, y + Math.sin(i * 0.4) * 7, 340, y - Math.cos(i * 0.3) * 6, 512, y);
+        cc.stroke();
+        bc.strokeStyle = (i % 3 === 0) ? '#969696' : '#646464';
+        bc.lineWidth = 1.5;
+        bc.beginPath();
+        bc.moveTo(0, y);
+        bc.lineTo(512, y + Math.sin(i) * 3);
+        bc.stroke();
+      }
+      // Subtle plank join lines
+      cc.strokeStyle = 'rgba(20,12,6,0.28)'; cc.lineWidth = 2;
+      [128, 256, 384].forEach(py => { cc.beginPath(); cc.moveTo(0, py); cc.lineTo(512, py); cc.stroke(); });
+      return { map: prepOfficeTex(colC, rx, ry, true), bump: prepOfficeTex(bmpC, rx, ry, false) };
+    };
+
+    // 9. Detailed Dark-UI PC Monitor Screen Texture (Analytics + Code Dashboard)
+    const makeMonitorTex = () => {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0b1220'; ctx.fillRect(0, 0, 512, 256);
+      // Top app bar
+      ctx.fillStyle = '#141e33'; ctx.fillRect(0, 0, 512, 26);
+      ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(16, 13, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#10b981'; ctx.beginPath(); ctx.arc(30, 13, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(44, 13, 4, 0, Math.PI * 2); ctx.fill();
+      // Left sidebar
+      ctx.fillStyle = '#101828'; ctx.fillRect(0, 26, 96, 230);
+      for (let i = 0; i < 7; i++) {
+        ctx.fillStyle = i === 1 ? '#f59e0b' : '#334155';
+        ctx.fillRect(14, 42 + i * 24, 64, 9);
+      }
+      // Analytics chart card
+      ctx.fillStyle = '#111c30'; ctx.fillRect(112, 40, 230, 110);
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(124, 132); ctx.lineTo(164, 108); ctx.lineTo(205, 118); ctx.lineTo(255, 76); ctx.lineTo(300, 88); ctx.lineTo(330, 58); ctx.stroke();
+      ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(124, 140); ctx.lineTo(180, 128); ctx.lineTo(240, 102); ctx.lineTo(330, 82); ctx.stroke();
+      // Right code/metrics panel
+      ctx.fillStyle = '#111c30'; ctx.fillRect(354, 40, 144, 198);
+      for (let r = 0; r < 10; r++) {
+        ctx.fillStyle = (r % 3 === 0) ? '#f59e0b' : ((r % 3 === 1) ? '#38bdf8' : '#64748b');
+        ctx.fillRect(366, 54 + r * 17, 45 + ((r * 29) % 72), 7);
+      }
+      // Bottom KPI tiles
+      for (let k = 0; k < 3; k++) {
+        ctx.fillStyle = '#132036'; ctx.fillRect(112 + k * 79, 164, 71, 74);
+        ctx.fillStyle = k === 0 ? '#10b981' : (k === 1 ? '#f59e0b' : '#38bdf8');
+        ctx.fillRect(122 + k * 79, 178, 36, 10);
+        ctx.fillStyle = '#94a3b8'; ctx.fillRect(122 + k * 79, 200, 48, 6);
+        ctx.fillRect(122 + k * 79, 214, 34, 6);
+      }
+      return prepOfficeTex(c, 1, 1, true);
+    };
+
+    // 10. Brushed Metal Filing Cabinet Texture (Drawer Seams + Handles)
+    const makeCabinetPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#b9b2a8'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#848484'; bc.fillRect(0, 0, 256, 256);
+      for (let d = 0; d < 4; d++) {
+        const y = d * 64;
+        cc.fillStyle = (d % 2 === 0) ? '#c2bbb0' : '#b8b1a6';
+        cc.fillRect(6, y + 5, 244, 54);
+        cc.strokeStyle = '#57524c'; cc.lineWidth = 3; cc.strokeRect(6, y + 5, 244, 54);
+        // Handle + label slot
+        cc.fillStyle = '#332f2c'; cc.fillRect(92, y + 18, 72, 10);
+        cc.fillStyle = '#e7e1d7'; cc.fillRect(108, y + 34, 40, 12);
+        bc.strokeStyle = '#303030'; bc.lineWidth = 4; bc.strokeRect(6, y + 5, 244, 54);
+        bc.fillStyle = '#d8d8d8'; bc.fillRect(92, y + 18, 72, 10);
+      }
+      return { map: prepOfficeTex(colC, 1, 1, true), bump: prepOfficeTex(bmpC, 1, 1, false) };
+    };
+
+    // 11. Perforated Server Rack Front (Color + Emissive LEDs)
+    const makeServerPair = () => {
+      const colC = document.createElement('canvas'); colC.width = 256; colC.height = 512;
+      const cc = colC.getContext('2d');
+      const emC = document.createElement('canvas'); emC.width = 256; emC.height = 512;
+      const ec = emC.getContext('2d');
+      cc.fillStyle = '#181a1f'; cc.fillRect(0, 0, 256, 512);
+      ec.fillStyle = '#000000'; ec.fillRect(0, 0, 256, 512);
+      for (let u = 0; u < 16; u++) {
+        const y = 8 + u * 31;
+        cc.fillStyle = '#23262e'; cc.fillRect(14, y, 228, 25);
+        // Perforated vent slots
+        cc.fillStyle = '#0e1014';
+        for (let vx = 24; vx < 178; vx += 8) cc.fillRect(vx, y + 5, 4, 15);
+        // Crisp status LEDs
+        const ledCol = (u % 5 === 0) ? '#f59e0b' : '#10b981';
+        cc.fillStyle = ledCol; cc.fillRect(194, y + 9, 8, 6);
+        ec.fillStyle = ledCol; ec.fillRect(194, y + 9, 8, 6);
+        if (u % 2 === 0) {
+          cc.fillStyle = '#38bdf8'; cc.fillRect(210, y + 9, 6, 6);
+          ec.fillStyle = '#38bdf8'; ec.fillRect(210, y + 9, 6, 6);
+        }
+      }
+      return { map: prepOfficeTex(colC, 1, 1, true), emissive: prepOfficeTex(emC, 1, 1, true) };
+    };
+
+    // 12. Dark Espresso Stitched Executive Leather (Color + Bump)
+    const makeLeatherPair = () => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#251e1a'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 900; i++) {
+        const x = (i * 53) % 256, y = (i * 97) % 256;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(255,230,200,0.045)' : 'rgba(0,0,0,0.14)';
+        cc.fillRect(x, y, 3, 3);
+        bc.fillStyle = (i % 2 === 0) ? '#989898' : '#646464';
+        bc.fillRect(x, y, 3, 3);
+      }
+      // Subtle stitched seam
+      cc.strokeStyle = 'rgba(180,145,112,0.35)'; cc.setLineDash([5, 4]); cc.lineWidth = 2;
+      cc.strokeRect(12, 12, 232, 232);
+      return { map: prepOfficeTex(colC, 1, 1, true), bump: prepOfficeTex(bmpC, 1, 1, false) };
+    };
+
+    // 13. Warm Fluted Ceramic Planter Pot & Ficus Foliage
+    const makePotTex = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#e5dcd0'; ctx.fillRect(0, 0, 256, 256);
+      for (let x = 0; x < 256; x += 16) {
+        ctx.fillStyle = 'rgba(120,104,88,0.18)'; ctx.fillRect(x, 0, 4, 256);
+        ctx.fillStyle = 'rgba(255,250,244,0.22)'; ctx.fillRect(x + 4, 0, 4, 256);
+      }
+      return prepOfficeTex(c, 2, 1, true);
+    };
+    const makeLeafTex = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#255234'; ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 65; i++) {
+        ctx.fillStyle = (i % 2 === 0) ? '#2f6b41' : '#1b3f27';
+        ctx.beginPath();
+        ctx.ellipse((i * 47) % 256, (i * 83) % 256, 22, 10, (i % 6) * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return prepOfficeTex(c, 2, 2, true);
+    };
+
+    // 14. Architectural Softbox Frosted Diffuser Texture (Soft radial falloff, zero harsh edges)
+    const makeSoftboxDiffuserTex = () => {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(128, 64, 12, 128, 64, 130);
+      g.addColorStop(0.0, '#fff7e8');
+      g.addColorStop(0.55, '#ffe6be');
+      g.addColorStop(0.88, '#e8c48d');
+      g.addColorStop(1.0, '#b58d58');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 256, 128);
+      // Subtle diffuser louver ribs
+      ctx.fillStyle = 'rgba(130,96,58,0.12)';
+      for (let x = 24; x < 256; x += 32) ctx.fillRect(x, 0, 2, 128);
+      return prepOfficeTex(c, 1, 1, true);
+    };
+
+    const carpetTex = makeCarpetPair();
+    const terrazzoTex = makeTerrazzoPair();
+    const ceilingTex = makeCeilingPair();
+    const concreteTex = makeConcretePair();
+    const wallTex = makeWallPair();
+    const metalTex = makeMetalPair();
+    const fabricTex = makeFabricPair();
+    const oakTex = makeWoodPair('#9d6f43', 'rgba(72,44,20,0.34)', 'rgba(218,176,126,0.22)', 2, 1);
+    const walnutTex = makeWoodPair('#543520', 'rgba(26,14,6,0.44)', 'rgba(146,102,66,0.22)', 2, 1);
+    const monitorTex = makeMonitorTex();
+    const cabinetTex = makeCabinetPair();
+    const serverTex = makeServerPair();
+    const leatherTex = makeLeatherPair();
+    const potTex = makePotTex();
+    const leafTex = makeLeafTex();
+    const softboxTex = makeSoftboxDiffuserTex();
+
+    const addOffBox = (x, y, z, w, h, d, mat, registerCollider = true) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = !isBaseline;
+      mesh.receiveShadow = !isBaseline;
+      officeMapGroup.add(mesh);
+      officeWorldMeshes.push(mesh);
+      if (registerCollider) {
+        officeColliders.push({
+          minX: x - w / 2, maxX: x + w / 2,
+          minZ: z - d / 2, maxZ: z + d / 2,
+          maxY: y + h / 2
+        });
+      }
+      return mesh;
+    };
+
+    const carpetMat = new THREE.MeshStandardMaterial({
+      map: carpetTex.map,
+      bumpMap: carpetTex.bump,
+      bumpScale: 0.045,
+      roughness: 0.88,
+      metalness: 0.03,
+      envMapIntensity: isFxOn(3) ? 0.18 : 0.0
+    });
+    const hallwayMat = new THREE.MeshPhysicalMaterial({
+      map: terrazzoTex.map,
+      bumpMap: terrazzoTex.bump,
+      bumpScale: 0.018,
+      roughness: 0.20,
+      metalness: 0.04,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: isFxOn(3) ? 0.48 : 0.0
+    });
+    const concreteMat = new THREE.MeshStandardMaterial({
+      map: concreteTex.map,
+      bumpMap: concreteTex.bump,
+      bumpScale: 0.05,
+      roughness: 0.76,
+      metalness: 0.06
+    });
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: wallTex.map,
+      bumpMap: wallTex.bump,
+      bumpScale: 0.03,
+      roughness: 0.68,
+      metalness: 0.03
+    });
+    const darkMetalMat = new THREE.MeshStandardMaterial({
+      map: metalTex.map,
+      bumpMap: metalTex.bump,
+      bumpScale: 0.02,
+      roughness: 0.34,
+      metalness: 0.78
+    });
+    const partitionMat = new THREE.MeshStandardMaterial({
+      map: fabricTex.map,
+      bumpMap: fabricTex.bump,
+      bumpScale: 0.04,
+      roughness: 0.90,
+      metalness: 0.04
+    });
+    const woodDeskMat = new THREE.MeshStandardMaterial({
+      map: oakTex.map,
+      bumpMap: oakTex.bump,
+      bumpScale: 0.028,
+      roughness: 0.44,
+      metalness: 0.06
+    });
+    const walnutMat = new THREE.MeshStandardMaterial({
+      map: walnutTex.map,
+      bumpMap: walnutTex.bump,
+      bumpScale: 0.025,
+      roughness: 0.32,
+      metalness: 0.08
+    });
+    const chairMat = new THREE.MeshStandardMaterial({
+      map: leatherTex.map,
+      bumpMap: leatherTex.bump,
+      bumpScale: 0.03,
+      roughness: 0.56,
+      metalness: 0.12
+    });
+    const cabinetMat = new THREE.MeshStandardMaterial({
+      map: cabinetTex.map,
+      bumpMap: cabinetTex.bump,
+      bumpScale: 0.035,
+      roughness: 0.40,
+      metalness: 0.52
+    });
+    const serverMat = new THREE.MeshStandardMaterial({
+      map: serverTex.map,
+      emissive: 0xffffff,
+      emissiveMap: serverTex.emissive,
+      emissiveIntensity: 1.25,
+      roughness: 0.38,
+      metalness: 0.65
+    });
+    const screenMat = new THREE.MeshStandardMaterial({
+      map: monitorTex,
+      emissive: 0xffffff,
+      emissiveMap: monitorTex,
+      emissiveIntensity: 0.92,
+      roughness: 0.18,
+      metalness: 0.10
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe8dfd0,
+      roughness: 0.07,
+      metalness: 0.06,
+      transparent: true,
+      opacity: 0.28,
+      clearcoat: 0.92,
+      side: THREE.DoubleSide
+    });
+    const ceilingMat = new THREE.MeshStandardMaterial({
+      map: ceilingTex.map,
+      bumpMap: ceilingTex.bump,
+      bumpScale: 0.04,
+      roughness: 0.86,
+      metalness: 0.05
+    });
+    const softboxDiffuserMat = new THREE.MeshStandardMaterial({
+      map: softboxTex,
+      emissive: 0xffe0b2,
+      emissiveMap: softboxTex,
+      emissiveIntensity: 0.88,
+      roughness: 0.28,
+      metalness: 0.02
+    });
+
+    // 1. Carpet Floor & Warm Polished Terrazzo Cross-Hallway Corridors
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2), carpetMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = !isBaseline;
+    officeMapGroup.add(floor);
+    officeWorldMeshes.push(floor);
+
+    const hallNS = new THREE.Mesh(new THREE.PlaneGeometry(10.5, ARENA_HALF * 2 - 2), hallwayMat);
+    hallNS.rotation.x = -Math.PI / 2;
+    hallNS.position.y = 0.015;
+    hallNS.receiveShadow = !isBaseline;
+    officeMapGroup.add(hallNS);
+
+    const hallEW = new THREE.Mesh(new THREE.PlaneGeometry(ARENA_HALF * 2 - 2, 10.5), hallwayMat);
+    hallEW.rotation.x = -Math.PI / 2;
+    hallEW.position.y = 0.016;
+    hallEW.receiveShadow = !isBaseline;
+    officeMapGroup.add(hallEW);
+
+    // 2. Perimeter Floor-to-Ceiling Corporate Glass Windows + Textured Sill Walls & Mullions
+    const wallH = 14.5;
+    const span = ARENA_HALF * 2;
+    const perimSpecs = [
+      { x: 0, z: -ARENA_HALF, w: span, d: 0.9, horiz: true },
+      { x: 0, z: ARENA_HALF, w: span, d: 0.9, horiz: true },
+      { x: -ARENA_HALF, z: 0, w: 0.9, d: span, horiz: false },
+      { x: ARENA_HALF, z: 0, w: 0.9, d: span, horiz: false }
+    ];
+    perimSpecs.forEach(s => {
+      addOffBox(s.x, 0.95, s.z, s.w, 1.9, s.d, wallMat, true);
+      addOffBox(s.x, wallH - 0.7, s.z, s.w, 1.4, s.d, darkMetalMat, false);
+      const gPane = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.14, wallH - 3.3, s.horiz ? 0.14 : span), glassMat);
+      gPane.position.set(s.x, 1.9 + (wallH - 3.3) / 2, s.z);
+      officeMapGroup.add(gPane);
+      officeWorldMeshes.push(gPane);
+      for (let m = -ARENA_HALF; m <= ARENA_HALF; m += 8) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, wallH, 0.6), darkMetalMat);
+        post.position.set(s.horiz ? m : s.x, wallH / 2, s.horiz ? s.z : m);
+        post.castShadow = !isBaseline;
+        post.receiveShadow = !isBaseline;
+        officeMapGroup.add(post);
+      }
+    });
+
+    // 2B. FULLY CLOSED Acoustic Ceiling Roof (112x112) + Architectural Steel Beams
+    // castShadow = false so golden-hour sunlight still streams sharply through perimeter windows
+    const closedRoof = new THREE.Mesh(new THREE.PlaneGeometry(span + 1.2, span + 1.2), ceilingMat);
+    closedRoof.rotation.x = Math.PI / 2;
+    closedRoof.position.set(0, wallH, 0);
+    closedRoof.castShadow = false;
+    closedRoof.receiveShadow = !isBaseline;
+    officeMapGroup.add(closedRoof);
+    officeWorldMeshes.push(closedRoof);
+
+    // Structural dark-metal ceiling beams across the closed roof
+    [-34, -11, 11, 34].forEach(bPos => {
+      const beamX = new THREE.Mesh(new THREE.BoxGeometry(span, 0.42, 0.52), darkMetalMat);
+      beamX.position.set(0, wallH - 0.21, bPos);
+      beamX.receiveShadow = !isBaseline;
+      officeMapGroup.add(beamX);
+
+      const beamZ = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.42, span), darkMetalMat);
+      beamZ.position.set(bPos, wallH - 0.21, 0);
+      beamZ.receiveShadow = !isBaseline;
+      officeMapGroup.add(beamZ);
+    });
+
+    // 2C. Overhead Architectural SOFT BOX LIGHTS (5x5 Grid + 7 Warm Studio Softbox PointLights)
+    const sbHousingGeo = new THREE.BoxGeometry(4.0, 0.24, 1.85);
+    const sbDiffuserGeo = new THREE.BoxGeometry(3.68, 0.08, 1.54);
+    const sbRodGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.55, 6);
+    for (let lx = -40; lx <= 40; lx += 20) {
+      for (let lz = -40; lz <= 40; lz += 20) {
+        const sbY = wallH - 0.52;
+        const housing = new THREE.Mesh(sbHousingGeo, darkMetalMat);
+        housing.position.set(lx, sbY, lz);
+        officeMapGroup.add(housing);
+
+        const diffuser = new THREE.Mesh(sbDiffuserGeo, softboxDiffuserMat);
+        diffuser.position.set(lx, sbY - 0.11, lz);
+        officeMapGroup.add(diffuser);
+
+        // Twin ceiling suspension rods
+        [-1.35, 1.35].forEach(rx => {
+          const rod = new THREE.Mesh(sbRodGeo, darkMetalMat);
+          rod.position.set(lx + rx, wallH - 0.26, lz);
+          officeMapGroup.add(rod);
+        });
+      }
+    }
+
+    // Calibrated Warm Studio Softbox PointLights (cinematic quadratic falloff, preserves crisp SSAO shadows)
+    const softboxLightCoords = [
+      [0, 11.4, 0],
+      [-28, 11.4, -24], [0, 11.4, -28], [28, 11.4, -24],
+      [-28, 11.4, 24],  [0, 11.4, 28],  [28, 11.4, 24]
+    ];
+    softboxLightCoords.forEach(([px, py, pz], idx) => {
+      const sbLight = new THREE.PointLight(0xffd699, idx === 0 ? 0.92 : 0.68, 46, 1.85);
+      sbLight.position.set(px, py, pz);
+      sbLight.layers.enable(POST_AO_LAYER);
+      officeMapGroup.add(sbLight);
+    });
+
+    // 3. Central Glass-Walled Executive Conference Room (Open 4-way doorways for fast CQB & slides!)
+    const confR = 7.4;
+    const cornerGlassWalls = [
+      [-4.6, -confR, 5.6, 3.6, 0.22], [4.6, -confR, 5.6, 3.6, 0.22],
+      [-4.6, confR, 5.6, 3.6, 0.22], [4.6, confR, 5.6, 3.6, 0.22],
+      [-confR, -4.6, 0.22, 3.6, 5.6], [-confR, 4.6, 0.22, 3.6, 5.6],
+      [confR, -4.6, 0.22, 3.6, 5.6], [confR, 4.6, 0.22, 3.6, 5.6]
+    ];
+    cornerGlassWalls.forEach(([gx, gz, gw, gh, gd]) => {
+      addOffBox(gx, gh / 2, gz, gw, gh, gd, glassMat, true);
+      const trimTop = new THREE.Mesh(new THREE.BoxGeometry(gw + 0.06, 0.16, gd + 0.06), darkMetalMat);
+      trimTop.position.set(gx, gh, gz);
+      trimTop.castShadow = !isBaseline;
+      officeMapGroup.add(trimTop);
+      const trimBot = new THREE.Mesh(new THREE.BoxGeometry(gw + 0.06, 0.14, gd + 0.06), darkMetalMat);
+      trimBot.position.set(gx, 0.07, gz);
+      officeMapGroup.add(trimBot);
+    });
+    // Walnut Executive Conference Table
+    addOffBox(0, 0.48, 0, 5.4, 0.96, 2.4, walnutMat, true);
+    // Executive Leather Conference Chairs around table
+    [-1.8, 0, 1.8].forEach(cx => {
+      [-1.7, 1.7].forEach(cz => {
+        const seat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.55, 0.62), chairMat);
+        seat.position.set(cx, 0.35, cz);
+        seat.castShadow = !isBaseline; seat.receiveShadow = !isBaseline;
+        officeMapGroup.add(seat);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.65, 0.12), chairMat);
+        back.position.set(cx, 0.85, cz + (cz > 0 ? 0.26 : -0.26));
+        back.castShadow = !isBaseline; back.receiveShadow = !isBaseline;
+        officeMapGroup.add(back);
+      });
+    });
+
+    // 4. Tactical Cubicle Workstations in all 4 Quadrants (woven partitions + oak desks + detailed PC monitors!)
+    const addWorkstation = (wx, wz, rotY = 0) => {
+      const isRot = Math.abs(rotY) > 0.5;
+      addOffBox(wx, 0.69, wz, isRot ? 0.18 : 4.2, 1.38, isRot ? 4.2 : 0.18, partitionMat, true);
+      const dx = isRot ? wx + (rotY > 0 ? 0.85 : -0.85) : wx;
+      const dz = isRot ? wz : wz + 0.85;
+      addOffBox(dx, 0.42, dz, isRot ? 1.45 : 3.8, 0.84, isRot ? 3.8 : 1.45, woodDeskMat, true);
+
+      [-0.7, 0.7].forEach(off => {
+        const mx = isRot ? dx - (rotY > 0 ? 0.25 : -0.25) : dx + off;
+        const mz = isRot ? dz + off : dz - 0.25;
+        const stand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.14), darkMetalMat);
+        stand.position.set(mx, 0.94, mz);
+        officeMapGroup.add(stand);
+        const mon = new THREE.Mesh(new THREE.BoxGeometry(isRot ? 0.08 : 0.78, 0.48, isRot ? 0.78 : 0.08), darkMetalMat);
+        mon.position.set(mx, 1.18, mz);
+        mon.castShadow = !isBaseline;
+        officeMapGroup.add(mon);
+        const scr = new THREE.Mesh(new THREE.BoxGeometry(isRot ? 0.09 : 0.70, 0.40, isRot ? 0.70 : 0.09), screenMat);
+        scr.position.set(mx, 1.18, mz);
+        officeMapGroup.add(scr);
+      });
+
+      const chx = isRot ? dx + (rotY > 0 ? 1.05 : -1.05) : dx;
+      const chz = isRot ? dz : dz + 1.05;
+      const chair = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.85, 0.6), chairMat);
+      chair.position.set(chx, 0.45, chz);
+      chair.castShadow = !isBaseline; chair.receiveShadow = !isBaseline;
+      officeMapGroup.add(chair);
+    };
+
+    const cubicleClusters = [
+      [-18, -18, 0], [-28, -18, 0], [-18, -32, 0], [-30, -32, 0],
+      [18, -18, 0],  [28, -18, 0],  [18, -32, 0],  [30, -32, 0],
+      [-18, 18, 0],  [-28, 18, 0],  [-18, 32, 0],  [-30, 32, 0],
+      [18, 18, 0],   [28, 18, 0],   [18, 32, 0],   [30, 32, 0]
+    ];
+    cubicleClusters.forEach(([x, z, r]) => addWorkstation(x, z, r));
+
+    // 5. Structural Board-Formed Concrete Columns along main corridors (hard cover + wall-run surfaces)
+    const pillarCoords = [
+      [-11, -11], [11, -11], [-11, 11], [11, 11],
+      [-34, -11], [34, -11], [-34, 11], [34, 11],
+      [-11, -34], [11, -34], [-11, 34], [11, 34]
+    ];
+    pillarCoords.forEach(([px, pz]) => {
+      addOffBox(px, wallH / 2, pz, 1.55, wallH, 1.55, concreteMat, true);
+    });
+
+    // 6. Corner Perforated Server Racks (with textured bays & glowing status LEDs)
+    const serverSpots = [
+      [-44, -44], [-40, -44], [-44, -39],
+      [44, -44],  [40, -44],  [44, -39],
+      [-44, 44],  [-40, 44],  [44, 44], [40, 44]
+    ];
+    serverSpots.forEach(([sx, sz]) => {
+      addOffBox(sx, 1.45, sz, 1.4, 2.9, 1.4, serverMat, true);
+    });
+
+    // 7. Textured Brushed Filing Cabinets & Fluted Ceramic Potted Office Plants along hallways
+    const potMat = new THREE.MeshStandardMaterial({ map: potTex, roughness: 0.42, metalness: 0.05 });
+    const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, roughness: 0.68, metalness: 0.02 });
+    const cabinetCoords = [
+      [-23, -8], [23, -8], [-23, 8], [23, 8],
+      [-8, -23], [8, -23], [-8, 23], [8, 23]
+    ];
+    cabinetCoords.forEach(([cx, cz], i) => {
+      if (i % 2 === 0) {
+        addOffBox(cx, 0.75, cz, 1.3, 1.5, 0.85, cabinetMat, true);
+      } else {
+        addOffBox(cx, 0.42, cz, 0.95, 0.84, 0.95, potMat, true);
+        const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.75, 1), leafMat);
+        foliage.position.set(cx, 1.55, cz);
+        foliage.castShadow = !isBaseline;
+        foliage.receiveShadow = !isBaseline;
+        officeMapGroup.add(foliage);
+      }
+    });
+  }
+
+  buildOfficeMap();
+  officeMapGroup.visible = false;
+  scene.add(officeMapGroup);
 
   // =========================================================
   // PARKOUR OBSTACLES & FLOATING TIMED BUFF ORBS
@@ -4008,7 +4872,38 @@
     addParkourBox(-13.0, 5.4, 26.8, 4.2, 0.6, 4.2, parkourPlatformMat, false);
     addBuffOrb(-13.0, 6.8, 26.8, 'hypermag');
   }
+  const _pkMeshStart = worldMeshes.length;
+  const _pkColStart = colliders.length;
   buildParkourCourses();
+  const parkourWorldMeshes = worldMeshes.slice(_pkMeshStart);
+  const parkourColliders = colliders.slice(_pkColStart);
+
+  let selectedMap = 'greenhouse';
+  function setActiveMap(mapId) {
+    selectedMap = (mapId === 'office') ? 'office' : 'greenhouse';
+    greenhouseMapGroup.visible = (selectedMap === 'greenhouse');
+    officeMapGroup.visible = (selectedMap === 'office');
+
+    worldMeshes.length = 0;
+    const baseMeshes = (selectedMap === 'office') ? officeWorldMeshes : greenhouseWorldMeshes;
+    for (let i = 0; i < baseMeshes.length; i++) worldMeshes.push(baseMeshes[i]);
+    for (let i = 0; i < parkourWorldMeshes.length; i++) worldMeshes.push(parkourWorldMeshes[i]);
+
+    colliders.length = 0;
+    const baseCols = (selectedMap === 'office') ? officeColliders : greenhouseColliders;
+    for (let i = 0; i < baseCols.length; i++) colliders.push(baseCols[i]);
+    for (let i = 0; i < parkourColliders.length; i++) colliders.push(parkourColliders[i]);
+
+    if (radarLabelEl) {
+      radarLabelEl.textContent = selectedMap === 'office' ? 'OFFICE RADAR' : 'GREENHOUSE RADAR';
+    }
+    if (mapSelector) {
+      mapSelector.querySelectorAll('.map-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.map === selectedMap);
+      });
+    }
+    if (typeof applyMapBaseLighting === 'function') applyMapBaseLighting();
+  }
 
   function renderTimedBuffsHUD() {
     if (!timedBuffsEl) return;
@@ -5087,16 +5982,43 @@
   let activeMutator = null;
   const DEFAULT_SUN_COLOR = sunLight.color.getHex();
   const DEFAULT_SUN_INTENSITY = sunLight.intensity;
+  const DEFAULT_HEMI_SKY = hemiLight.color.getHex();
+  const DEFAULT_HEMI_GROUND = hemiLight.groundColor.getHex();
   const DEFAULT_HEMI_INTENSITY = hemiLight.intensity;
   const DEFAULT_FOG_COLOR = scene.fog ? scene.fog.color.getHex() : 0xddeee0;
+
+  function applyMapBaseLighting() {
+    if (selectedMap === 'office') {
+      officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
+      sunLight.color.setHex(0xffb45c);
+      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 2.15 : 1.35);
+      hemiLight.color.setHex(0xffe0b2);
+      hemiLight.groundColor.setHex(0x3a2a1e);
+      hemiLight.intensity = isBaseline ? 0.62 : 0.34;
+      if (scene.fog) scene.fog.color.setHex(0x2c221b);
+      if (bloomCompositeMat) {
+        bloomCompositeMat.uniforms.uSharpen.value = 0.42;
+        bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
+      }
+    } else {
+      officeAmbientLight.intensity = 0;
+      sunLight.color.setHex(DEFAULT_SUN_COLOR);
+      sunLight.intensity = DEFAULT_SUN_INTENSITY;
+      hemiLight.color.setHex(DEFAULT_HEMI_SKY);
+      hemiLight.groundColor.setHex(DEFAULT_HEMI_GROUND);
+      hemiLight.intensity = DEFAULT_HEMI_INTENSITY;
+      if (scene.fog) scene.fog.color.setHex(DEFAULT_FOG_COLOR);
+      if (bloomCompositeMat) {
+        bloomCompositeMat.uniforms.uSharpen.value = 0.0;
+        bloomCompositeMat.uniforms.uOfficeGrade.value = 0.0;
+      }
+    }
+  }
 
   function applyWaveMutator(mutId) {
     activeMutator = mutId ? WAVE_MUTATORS.find(m => m.id === mutId) || null : null;
     if (!activeMutator) {
-      sunLight.color.setHex(DEFAULT_SUN_COLOR);
-      sunLight.intensity = DEFAULT_SUN_INTENSITY;
-      hemiLight.intensity = DEFAULT_HEMI_INTENSITY;
-      if (scene.fog) scene.fog.color.setHex(DEFAULT_FOG_COLOR);
+      applyMapBaseLighting();
       if (mutatorBadge) mutatorBadge.classList.add('hidden');
       return;
     }
@@ -5111,10 +6033,7 @@
       hemiLight.intensity = DEFAULT_HEMI_INTENSITY * 0.65;
       if (scene.fog) scene.fog.color.setHex(0x2d121c);
     } else {
-      sunLight.color.setHex(DEFAULT_SUN_COLOR);
-      sunLight.intensity = DEFAULT_SUN_INTENSITY;
-      hemiLight.intensity = DEFAULT_HEMI_INTENSITY;
-      if (scene.fog) scene.fog.color.setHex(DEFAULT_FOG_COLOR);
+      applyMapBaseLighting();
     }
     if (mutatorBadge) {
       mutatorBadge.textContent = activeMutator.label;
@@ -8030,6 +8949,13 @@
       });
     });
   }
+  if (mapSelector) {
+    mapSelector.querySelectorAll('.map-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setActiveMap(btn.dataset.map);
+      });
+    });
+  }
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -8043,6 +8969,9 @@
       ssaoMat.uniforms.uResolution.value.set(w, h);
       if (USE_HDR_PIPELINE && hdrCompositeRT) {
         hdrCompositeRT.setSize(w, h);
+        if (bloomCompositeMat && bloomCompositeMat.uniforms.uTexelSize) {
+          bloomCompositeMat.uniforms.uTexelSize.value.set(1.0 / w, 1.0 / h);
+        }
         if (USE_BLOOM && bloomRT_A && bloomRT_B) {
           const bw = Math.max(1, w >> 1);
           const bh = Math.max(1, h >> 1);

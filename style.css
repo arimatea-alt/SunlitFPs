@@ -2160,3 +2160,37 @@ kbd {
   filter: grayscale(0.7) brightness(0.75);
   cursor: not-allowed;
 }
+
+/* =========================================================
+   MAP SELECTOR (GREENHOUSE / OFFICE)
+   ========================================================= */
+.map-selector {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.map-btn {
+  background: transparent;
+  border-radius: 0;
+  border: 6px solid transparent;
+  border-image: url('assets/DEMO_Fantasy_RPG_UI_doboui/Buttons/Button7_ultramarine.png') 20 20 20 20 fill / 6px stretch;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: filter 0.12s, transform 0.1s;
+}
+
+.map-btn:hover {
+  filter: brightness(1.15);
+}
+
+.map-btn.active {
+  border-image-source: url('assets/DEMO_Fantasy_RPG_UI_doboui/Buttons/Button7_green.png');
+  color: #052e16;
+  font-weight: 900;
+}
