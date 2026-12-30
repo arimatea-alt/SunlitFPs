@@ -969,8 +969,8 @@
   sunLight.shadow.camera.right = wideShadowExtent;
   sunLight.shadow.camera.top = wideShadowExtent;
   sunLight.shadow.camera.bottom = -wideShadowExtent;
-  sunLight.shadow.bias = -0.00042;
-  sunLight.shadow.normalBias = 0.035;
+  sunLight.shadow.bias = -0.00055;
+  sunLight.shadow.normalBias = 0.055;
   sunLight.shadow.radius = 3.1;
   sunLight.layers.enable(POST_AO_LAYER);
   scene.add(sunLight);
@@ -1527,28 +1527,41 @@
             return mix(lo, hi, step(vec3(0.0031308), c));
           }
 
-          void main() {
-            vec3 hdr = texture(tHdrScene, vUv).rgb;
-            if (uSharpen > 0.001) {
-              vec3 n = texture(tHdrScene, vUv + vec2(0.0, uTexelSize.y)).rgb;
-              vec3 s = texture(tHdrScene, vUv - vec2(0.0, uTexelSize.y)).rgb;
-              vec3 e = texture(tHdrScene, vUv + vec2(uTexelSize.x, 0.0)).rgb;
-              vec3 w = texture(tHdrScene, vUv - vec2(uTexelSize.x, 0.0)).rgb;
-              vec3 blur = (n + s + e + w) * 0.25;
-              vec3 detail = clamp(hdr - blur, vec3(-0.35), vec3(0.35));
-              hdr = max(vec3(0.0), hdr + detail * uSharpen);
-            }
-            vec3 bloom = texture(tBloom, vUv).rgb;
-            vec3 col = hdr + bloom * uBloomStrength;
+          vec3 sampleToneMapped(vec2 uv) {
+            vec3 h = texture(tHdrScene, uv).rgb;
+            vec3 b = texture(tBloom, uv).rgb;
+            vec3 c = h + b * uBloomStrength;
             if (uUseToneMap > 0.5) {
-              vec3 exposed = col * uExposure;
+              vec3 exposed = c * uExposure;
               if (uUseHueAcesGrade > 0.5) {
-                col = acesHuePreserving(exposed);
-                col = (uOfficeGrade > 0.5) ? applyOfficeCinematicGrade(col, vUv) : applyBotanicalGrade(col);
+                c = acesHuePreserving(exposed);
+                c = (uOfficeGrade > 0.5) ? applyOfficeCinematicGrade(c, uv) : applyBotanicalGrade(c);
               } else {
-                col = acesFilm(exposed);
-                if (uOfficeGrade > 0.5) col = applyOfficeCinematicGrade(col, vUv);
+                c = acesFilm(exposed);
+                if (uOfficeGrade > 0.5) c = applyOfficeCinematicGrade(c, uv);
               }
+            }
+            return c;
+          }
+
+          void main() {
+            vec3 col = sampleToneMapped(vUv);
+            // Contrast-Adaptive Sharpening (CAS-style) in perceptual [0,1] space:
+            // Zero black dotted ringing lines, zero white halos, crisp clean textures
+            if (uSharpen > 0.001) {
+              vec3 n = sampleToneMapped(vUv + vec2(0.0, uTexelSize.y));
+              vec3 s = sampleToneMapped(vUv - vec2(0.0, uTexelSize.y));
+              vec3 e = sampleToneMapped(vUv + vec2(uTexelSize.x, 0.0));
+              vec3 w = sampleToneMapped(vUv - vec2(uTexelSize.x, 0.0));
+              vec3 mn = min(col, min(min(n, s), min(e, w)));
+              vec3 mx = max(col, max(max(n, s), max(e, w)));
+              vec3 amp = clamp(min(mn, vec3(1.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
+              amp = sqrt(amp);
+              vec3 weight = -amp * (0.16 * uSharpen);
+              col = (col + (n + s + e + w) * weight) / (vec3(1.0) + 4.0 * weight);
+              col = clamp(col, mn, mx);
+            }
+            if (uUseToneMap > 0.5) {
               col = linearToSRGB(col);
             }
             fragColor = vec4(col, 1.0);
@@ -3333,20 +3346,278 @@
     scene.add(group);
   }
 
+  // --- High-Detail Procedural PBR Textures for EVERY Greenhouse Part ---
+  const ghMaxAniso = Math.min(16, (renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 8);
+  const prepGhTex = (canvas, rx = 1, ry = 1, isColor = true) => {
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(rx, ry);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = ghMaxAniso;
+    if (isColor && !isBaseline) tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  };
+
+  // 1. Warm Terracotta Brick Masonry (Planters & Perimeter Base Walls)
+  const ghBrickTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#c8bfb0'; cc.fillRect(0, 0, 512, 512);
+    bc.fillStyle = '#383838'; bc.fillRect(0, 0, 512, 512);
+    const rows = 8, cols = 4, bh = 512 / rows, bw = 512 / cols;
+    const tones = ['#9e5138', '#a9583e', '#8f4730', '#b16044', '#974c34'];
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (bw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const bx = c * bw + off + 4, by = r * bh + 4;
+        cc.fillStyle = tones[(r * 7 + c * 3 + 12) % tones.length];
+        cc.fillRect(bx, by, bw - 8, bh - 8);
+        bc.fillStyle = '#b8b8b8';
+        bc.fillRect(bx, by, bw - 8, bh - 8);
+        for (let s = 0; s < 36; s++) {
+          const sx = bx + ((s * 31 + r * 17) % Math.max(1, bw - 10));
+          const sy = by + ((s * 19 + c * 23) % Math.max(1, bh - 10));
+          cc.fillStyle = (s % 2 === 0) ? 'rgba(255,232,204,0.10)' : 'rgba(30,14,8,0.16)';
+          cc.fillRect(sx, sy, 3, 2);
+          bc.fillStyle = (s % 2 === 0) ? '#cecece' : '#888888';
+          bc.fillRect(sx, sy, 3, 2);
+        }
+      }
+    }
+    return { map: prepGhTex(colC, 2, 1, true), bump: prepGhTex(bmpC, 2, 1, false) };
+  })();
+
+  // 2. Warm Cedar Wood Crates (Planks + Cross Bracing + Grain)
+  const ghWoodTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#8b5e38'; cc.fillRect(0, 0, 512, 512);
+    bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 150; i++) {
+      const y = (i * 3.5) % 512;
+      cc.strokeStyle = (i % 3 === 0) ? 'rgba(218,170,118,0.22)' : 'rgba(54,32,14,0.34)';
+      cc.lineWidth = 1.5 + (i % 2);
+      cc.beginPath(); cc.moveTo(0, y); cc.bezierCurveTo(180, y + Math.sin(i * 0.3) * 6, 340, y - Math.cos(i * 0.25) * 5, 512, y); cc.stroke();
+      bc.strokeStyle = (i % 3 === 0) ? '#9a9a9a' : '#606060';
+      bc.beginPath(); bc.moveTo(0, y); bc.lineTo(512, y); bc.stroke();
+    }
+    // Horizontal plank gaps + crate border frame
+    cc.strokeStyle = 'rgba(28,16,8,0.55)'; cc.lineWidth = 4;
+    bc.strokeStyle = '#282828'; bc.lineWidth = 5;
+    [128, 256, 384].forEach(py => {
+      cc.beginPath(); cc.moveTo(0, py); cc.lineTo(512, py); cc.stroke();
+      bc.beginPath(); bc.moveTo(0, py); bc.lineTo(512, py); bc.stroke();
+    });
+    cc.strokeStyle = '#684324'; cc.lineWidth = 28; cc.strokeRect(14, 14, 484, 484);
+    bc.strokeStyle = '#c8c8c8'; bc.lineWidth = 28; bc.strokeRect(14, 14, 484, 484);
+    return { map: prepGhTex(colC, 1, 1, true), bump: prepGhTex(bmpC, 1, 1, false) };
+  })();
+
+  // 3. Rich Organic Botanical Mulch Soil
+  const ghSoilTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#3b281a'; cc.fillRect(0, 0, 256, 256);
+    bc.fillStyle = '#787878'; bc.fillRect(0, 0, 256, 256);
+    const cols = ['#4e3623', '#2c1d12', '#624731', '#382517', '#74563d'];
+    for (let i = 0; i < 1200; i++) {
+      const x = (i * 67 + 13) % 256, y = (i * 113 + 29) % 256;
+      const sz = 2 + (i % 5);
+      cc.fillStyle = cols[i % cols.length]; cc.fillRect(x, y, sz, sz * 0.8);
+      bc.fillStyle = (i % 2 === 0) ? '#aaaaaa' : '#4a4a4a'; bc.fillRect(x, y, sz, sz * 0.8);
+    }
+    return { map: prepGhTex(colC, 3, 2, true), bump: prepGhTex(bmpC, 3, 2, false) };
+  })();
+
+  // 4. Layered Botanical Foliage Bushes
+  const ghFoliageTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#1f4f32'; cc.fillRect(0, 0, 256, 256);
+    bc.fillStyle = '#707070'; bc.fillRect(0, 0, 256, 256);
+    const greens = ['#2b6b42', '#1a4229', '#387d4e', '#235937', '#4a8c57'];
+    for (let i = 0; i < 95; i++) {
+      const x = (i * 53 + 17) % 256, y = (i * 89 + 31) % 256;
+      const ang = (i % 8) * 0.4;
+      cc.fillStyle = greens[i % greens.length];
+      cc.beginPath(); cc.ellipse(x, y, 22, 10, ang, 0, Math.PI * 2); cc.fill();
+      bc.fillStyle = (i % 2 === 0) ? '#b0b0b0' : '#585858';
+      bc.beginPath(); bc.ellipse(x, y, 22, 10, ang, 0, Math.PI * 2); bc.fill();
+    }
+    return { map: prepGhTex(colC, 2, 2, true), bump: prepGhTex(bmpC, 2, 2, false) };
+  })();
+
+  // 5. Lush Botanical Lawn Texture
+  const ghLawnTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#47722c'; ctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 1600; i++) {
+      const x = (i * 73) % 256, y = (i * 131) % 256;
+      ctx.fillStyle = (i % 3 === 0) ? '#5a8a38' : ((i % 3 === 1) ? '#3b6123' : '#6b9a43');
+      ctx.fillRect(x, y, 2, 5);
+    }
+    return prepGhTex(c, 36, 36, true);
+  })();
+
+  // 6. Brushed Botanical Bronze-Iron Conservatory Steel Frame
+  const ghSteelTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#1f362c'; cc.fillRect(0, 0, 256, 256);
+    bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 2) {
+      cc.fillStyle = (y % 4 === 0) ? 'rgba(220,235,215,0.06)' : 'rgba(6,12,8,0.10)';
+      cc.fillRect(0, y, 256, 1);
+      bc.fillStyle = (y % 4 === 0) ? '#989898' : '#686868';
+      bc.fillRect(0, y, 256, 1);
+    }
+    // Architectural rivets along edge
+    for (let ry = 16; ry < 256; ry += 48) {
+      cc.fillStyle = '#314d40'; cc.beginPath(); cc.arc(16, ry, 4, 0, Math.PI * 2); cc.fill();
+      cc.beginPath(); cc.arc(240, ry, 4, 0, Math.PI * 2); cc.fill();
+      bc.fillStyle = '#dadada'; bc.beginPath(); bc.arc(16, ry, 4, 0, Math.PI * 2); bc.fill();
+      bc.beginPath(); bc.arc(240, ry, 4, 0, Math.PI * 2); bc.fill();
+    }
+    return { map: prepGhTex(colC, 1, 4, true), bump: prepGhTex(bmpC, 1, 4, false) };
+  })();
+
+  // 7. Carved Warm Travertine Stone Masonry (Central Fountain Basin)
+  const ghStoneTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#dcd2c0'; cc.fillRect(0, 0, 512, 512);
+    bc.fillStyle = '#848484'; bc.fillRect(0, 0, 512, 512);
+    for (let v = 0; v < 40; v++) {
+      const y = (v * 13) % 512;
+      cc.strokeStyle = (v % 2 === 0) ? 'rgba(155,136,112,0.18)' : 'rgba(255,248,236,0.22)';
+      cc.lineWidth = 2 + (v % 3);
+      cc.beginPath(); cc.moveTo(0, y); cc.bezierCurveTo(180, y + 10, 340, y - 8, 512, y + 4); cc.stroke();
+    }
+    for (let i = 0; i < 1200; i++) {
+      const x = (i * 83) % 512, y = (i * 149) % 512;
+      cc.fillStyle = (i % 2 === 0) ? 'rgba(255,250,240,0.09)' : 'rgba(85,72,58,0.10)';
+      cc.fillRect(x, y, 3, 2);
+      bc.fillStyle = (i % 2 === 0) ? '#9e9e9e' : '#646464';
+      bc.fillRect(x, y, 3, 2);
+    }
+    // Ashlar carved stone seams
+    cc.strokeStyle = 'rgba(92,80,66,0.42)'; cc.lineWidth = 3;
+    bc.strokeStyle = '#323232'; bc.lineWidth = 4;
+    for (let r = 0; r < 4; r++) {
+      const y = r * 128;
+      cc.beginPath(); cc.moveTo(0, y); cc.lineTo(512, y); cc.stroke();
+      bc.beginPath(); bc.moveTo(0, y); bc.lineTo(512, y); bc.stroke();
+      const ox = (r % 2) * 128;
+      [ox, ox + 256].forEach(x => {
+        cc.beginPath(); cc.moveTo(x % 512, y); cc.lineTo(x % 512, y + 128); cc.stroke();
+        bc.beginPath(); bc.moveTo(x % 512, y); bc.lineTo(x % 512, y + 128); bc.stroke();
+      });
+    }
+    return { map: prepGhTex(colC, 2, 1, true), bump: prepGhTex(bmpC, 2, 1, false) };
+  })();
+
+  // 8. Closed Coffered Timber & Acoustic Conservatory Ceiling
+  const ghCeilingTex = (() => {
+    const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+    const cc = colC.getContext('2d');
+    const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+    const bc = bmpC.getContext('2d');
+    cc.fillStyle = '#ddd2c1'; cc.fillRect(0, 0, 512, 512);
+    bc.fillStyle = '#888888'; bc.fillRect(0, 0, 512, 512);
+    for (let ty = 0; ty < 2; ty++) {
+      for (let tx = 0; tx < 2; tx++) {
+        const ox = tx * 256, oy = ty * 256;
+        // Warm recessed acoustic timber-slat coffer
+        cc.fillStyle = ((tx + ty) % 2 === 0) ? '#d6c8b4' : '#cfc0aa';
+        cc.fillRect(ox + 12, oy + 12, 232, 232);
+        for (let s = 18; s < 238; s += 14) {
+          cc.fillStyle = 'rgba(104,76,48,0.22)'; cc.fillRect(ox + 14, oy + s, 228, 3);
+          bc.fillStyle = '#565656'; bc.fillRect(ox + 14, oy + s, 228, 3);
+        }
+        // Dark bronze-wood coffer border
+        cc.strokeStyle = '#473c32'; cc.lineWidth = 14; cc.strokeRect(ox + 7, oy + 7, 242, 242);
+        bc.strokeStyle = '#d4d4d4'; bc.lineWidth = 14; bc.strokeRect(ox + 7, oy + 7, 242, 242);
+      }
+    }
+    return { map: prepGhTex(colC, 16, 16, true), bump: prepGhTex(bmpC, 16, 16, false) };
+  })();
+
+  // 9. Warm Frosted Softbox Diffuser Texture
+  const ghSoftboxTex = (() => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(128, 64, 12, 128, 64, 130);
+    g.addColorStop(0.0, '#fff7e8');
+    g.addColorStop(0.55, '#ffe6be');
+    g.addColorStop(0.88, '#e8c48d');
+    g.addColorStop(1.0, '#b58d58');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 128);
+    ctx.fillStyle = 'rgba(130,96,58,0.12)';
+    for (let x = 24; x < 256; x += 32) ctx.fillRect(x, 0, 2, 128);
+    return prepGhTex(c, 1, 1, true);
+  })();
+
   const sharedBrickMat = isBaseline
     ? new THREE.MeshLambertMaterial({ color: 0xa8573d, flatShading: true })
-    : applyProcSurface(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: isFxOn(3) ? 0.96 : 0.68, metalness: 0.0, envMapIntensity: isFxOn(3) ? 0.12 : 0.0 }), 'brick');
+    : new THREE.MeshStandardMaterial({
+        map: ghBrickTex.map,
+        bumpMap: ghBrickTex.bump,
+        bumpScale: 0.022,
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.0,
+        envMapIntensity: isFxOn(3) ? 0.14 : 0.0
+      });
   const sharedWoodMat = isBaseline
     ? new THREE.MeshLambertMaterial({ color: 0x8b5e3c, flatShading: true })
-    : applyProcSurface(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: isFxOn(3) ? 0.94 : 0.68, metalness: 0.0, envMapIntensity: isFxOn(3) ? 0.14 : 0.0 }), 'wood');
+    : new THREE.MeshStandardMaterial({
+        map: ghWoodTex.map,
+        bumpMap: ghWoodTex.bump,
+        bumpScale: 0.020,
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0.03,
+        envMapIntensity: isFxOn(3) ? 0.16 : 0.0
+      });
 
   function addPlanterBed(x, z, w, d, withTrees = true) {
     const soilMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0x4a3525, flatShading: true })
-      : applyProcSurface(new THREE.MeshStandardMaterial({ color: 0x3b281a, roughness: isFxOn(3) ? 1.0 : 0.68, metalness: 0.0, envMapIntensity: isFxOn(3) ? 0.08 : 0.0 }), 'soil');
+      : new THREE.MeshStandardMaterial({
+          map: ghSoilTex.map,
+          bumpMap: ghSoilTex.bump,
+          bumpScale: 0.024,
+          color: 0xffffff,
+          roughness: 0.94,
+          metalness: 0.0,
+          envMapIntensity: isFxOn(3) ? 0.08 : 0.0
+        });
     const bushMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0x2f855a, flatShading: true })
-      : applyProcSurface(new THREE.MeshStandardMaterial({ color: 0x1f5c3a, roughness: isFxOn(3) ? 0.92 : 0.65, metalness: 0.0, envMapIntensity: isFxOn(3) ? 0.16 : 0.0 }), 'foliage');
+      : new THREE.MeshStandardMaterial({
+          map: ghFoliageTex.map,
+          bumpMap: ghFoliageTex.bump,
+          bumpScale: 0.018,
+          color: 0xffffff,
+          roughness: 0.84,
+          metalness: 0.0,
+          envMapIntensity: isFxOn(3) ? 0.16 : 0.0
+        });
 
     const bedH = 1.25;
     addSolidBox(x, bedH / 2, z, w, bedH, d, sharedBrickMat, true);
@@ -3416,25 +3687,28 @@
     scene.add(floor);
     worldMeshes.push(floor);
 
-    // Outer sunlit botanical lawn outside the glasshouse
+    // Outer sunlit botanical lawn outside the glasshouse (textured lush grass)
     const lawn = new THREE.Mesh(
       new THREE.PlaneGeometry(340, 340),
       isBaseline
         ? new THREE.MeshLambertMaterial({ color: 0x558b2f, flatShading: true })
-        : new THREE.MeshStandardMaterial({ color: 0x558b2f, roughness: 0.95 })
+        : new THREE.MeshStandardMaterial({ map: ghLawnTex, roughness: 0.94, metalness: 0.02 })
     );
     lawn.rotation.x = -Math.PI / 2;
     lawn.position.y = -0.06;
     scene.add(lawn);
 
-    // 2. Architectural Glass Walls & Roof + Steel Mullions
+    // 2. Architectural Glass Walls & Roof + Brushed Bronze-Iron Steel Mullions
     const frameMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0x1d3a2f, flatShading: true })
       : applyProcSurface(new THREE.MeshStandardMaterial({
-          color: 0x1d3a2f,
-          roughness: isFxOn(3) ? 0.22 : 0.68,
-          metalness: isFxOn(3) ? 0.86 : 0.1,
-          envMapIntensity: isFxOn(3) ? 1.85 : 0.0
+          map: ghSteelTex.map,
+          bumpMap: ghSteelTex.bump,
+          bumpScale: 0.03,
+          color: 0xffffff,
+          roughness: isFxOn(3) ? 0.28 : 0.56,
+          metalness: isFxOn(3) ? 0.80 : 0.35,
+          envMapIntensity: isFxOn(3) ? 1.45 : 0.0
         }), 'steelFrame');
     let realGlassMat;
     if (isBaseline) {
@@ -3534,14 +3808,14 @@
       }
     }
 
-    // Roof Ridge & Reflective Glass Roof
+    // Authentic Pitched Greenhouse Conservatory Glass Roof + Suspended Warm Soft Box Lights
     const ridge = new THREE.Mesh(new THREE.BoxGeometry(ARENA_HALF * 2, 0.6, 0.6), frameMat);
     ridge.position.set(0, wallH + 8.3, 0);
     ridge.castShadow = CAST_SUN_SHADOW;
     scene.add(ridge);
 
     const roofGlassMat = applyProcSurface(realGlassMat.clone(), 'glass');
-    roofGlassMat.opacity = isBaseline ? 0.15 : 0.08;
+    roofGlassMat.opacity = isBaseline ? 0.16 : 0.12;
 
     const roofL = new THREE.Mesh(new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 1.06), roofGlassMat);
     roofL.position.set(0, wallH + 4.2, -ARENA_HALF / 2);
@@ -3554,6 +3828,51 @@
     roofR.rotation.x = Math.PI / 2 + 0.15;
     roofR.layers.set(POST_AO_LAYER);
     scene.add(roofR);
+
+    // Overhead Suspended Warm SOFT BOX LIGHTS hanging cleanly under the glass conservatory trusses
+    const ghSoftboxDiffuserMat = new THREE.MeshStandardMaterial({
+      map: ghSoftboxTex,
+      emissive: 0xffe0b2,
+      emissiveMap: ghSoftboxTex,
+      emissiveIntensity: 0.86,
+      roughness: 0.28,
+      metalness: 0.02
+    });
+    const ghSbHousingGeo = new THREE.BoxGeometry(3.8, 0.22, 1.75);
+    const ghSbDiffuserGeo = new THREE.BoxGeometry(3.52, 0.08, 1.46);
+    for (let lx = -28; lx <= 28; lx += 28) {
+      for (let lz = -28; lz <= 28; lz += 28) {
+        // Compute sloped glass roof height at lz so suspension cables connect cleanly to the glass roof
+        const roofYAtZ = wallH + 8.3 - Math.abs(lz) * 0.15;
+        const sbY = wallH + 0.4;
+        const rodLen = Math.max(0.6, roofYAtZ - sbY);
+        const housing = new THREE.Mesh(ghSbHousingGeo, frameMat);
+        housing.position.set(lx, sbY, lz);
+        scene.add(housing);
+
+        const diffuser = new THREE.Mesh(ghSbDiffuserGeo, ghSoftboxDiffuserMat);
+        diffuser.position.set(lx, sbY - 0.10, lz);
+        scene.add(diffuser);
+
+        [-1.3, 1.3].forEach(rx => {
+          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, rodLen, 6), frameMat);
+          rod.position.set(lx + rx, sbY + rodLen / 2, lz);
+          scene.add(rod);
+        });
+      }
+    }
+
+    const ghSoftboxLightCoords = [
+      [0, 12.0, 0],
+      [-28, 12.0, -24], [0, 12.0, -28], [28, 12.0, -24],
+      [-28, 12.0, 24],  [0, 12.0, 28],  [28, 12.0, 24]
+    ];
+    ghSoftboxLightCoords.forEach(([px, py, pz], idx) => {
+      const sbLight = new THREE.PointLight(0xffd699, idx === 0 ? 0.88 : 0.64, 46, 1.85);
+      sbLight.position.set(px, py, pz);
+      sbLight.layers.enable(POST_AO_LAYER);
+      scene.add(sbLight);
+    });
 
     // Static sunbeam cylinders (disabled in flat baseline and replaced by Effect 10 volumetric scattering)
     if (!isBaseline && !isFxOn(10)) {
@@ -3683,15 +4002,18 @@
       scene.add(pollenMesh);
     }
 
-    // 3. Central Botanical Fountain (Reflective Water + Great Tree)
+    // 3. Central Botanical Fountain (Reflective Water + Textured Carved Travertine Stone + Great Tree)
     const stoneMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0xe7e2d7, flatShading: true })
-      : applyProcSurface(new THREE.MeshPhysicalMaterial({
-          color: 0xe7e2d7,
-          roughness: isFxOn(3) ? 0.90 : 0.65,
-          clearcoat: isFxOn(3) ? 0.0 : 0.0,
-          envMapIntensity: isFxOn(3) ? 0.35 : 0.0
-        }), 'stone');
+      : new THREE.MeshStandardMaterial({
+          map: ghStoneTex.map,
+          bumpMap: ghStoneTex.bump,
+          bumpScale: 0.018,
+          color: 0xeae0d0,
+          roughness: 0.78,
+          metalness: 0.03,
+          envMapIntensity: isFxOn(3) ? 0.25 : 0.0
+        });
     const waterMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, flatShading: true })
       : new THREE.MeshPhysicalMaterial({
@@ -3975,6 +4297,9 @@
       const tex = new THREE.CanvasTexture(canvas);
       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
       tex.repeat.set(rx, ry);
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
       tex.anisotropy = maxAniso;
       if (isColor && !isBaseline) tex.encoding = THREE.sRGBEncoding;
       return tex;
@@ -4902,6 +5227,7 @@
         b.classList.toggle('active', b.dataset.map === selectedMap);
       });
     }
+    if (typeof repositionJumpPadsForMap === 'function') repositionJumpPadsForMap(selectedMap);
     if (typeof applyMapBaseLighting === 'function') applyMapBaseLighting();
   }
 
@@ -5720,6 +6046,17 @@
     upgradeRanks = {};
   }
 
+  const ADMIN_PASSCODE = 'bocilborosair';
+  const adminState = {
+    unlocked: false,
+    open: false,
+    godMode: false,
+    infAmmo: false,
+    superSpeed: false,
+    oneHitKill: false,
+    prevState: null
+  };
+
   function getWeaponStats(key) {
     const base = BASE_WEAPONS[key];
     const ocBuff = player.overclockWaves > 0 ? 1.35 : 1.0;
@@ -5728,7 +6065,7 @@
       ? ((!player.onGround || player.sliding || player.wallRunning) ? 2.0 : 0.6)
       : 1.0;
     const mutDmgMult = activeMutator && activeMutator.id === 'glass_cannon' ? 1.75 : 1.0;
-    const dmgBuff = (activeBuffs.power ? 1.75 : 1.0) * floorLavaMult * mutDmgMult;
+    const dmgBuff = (activeBuffs.power ? 1.75 : 1.0) * floorLavaMult * mutDmgMult * (adminState.oneHitKill ? 12 : 1);
     const recoilBuff = activeBuffs.hypermag ? 0.15 : 1.0;
     return {
       name: base.name,
@@ -5991,29 +6328,30 @@
     if (selectedMap === 'office') {
       officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
       sunLight.color.setHex(0xffb45c);
-      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 2.15 : 1.35);
+      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.92 : 1.28);
       hemiLight.color.setHex(0xffe0b2);
       hemiLight.groundColor.setHex(0x3a2a1e);
       hemiLight.intensity = isBaseline ? 0.62 : 0.34;
       if (scene.fog) scene.fog.color.setHex(0x2c221b);
       if (bloomCompositeMat) {
-        bloomCompositeMat.uniforms.uSharpen.value = 0.42;
+        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
         bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
       }
     } else {
-      officeAmbientLight.intensity = 0;
-      sunLight.color.setHex(DEFAULT_SUN_COLOR);
-      sunLight.intensity = DEFAULT_SUN_INTENSITY;
-      hemiLight.color.setHex(DEFAULT_HEMI_SKY);
-      hemiLight.groundColor.setHex(DEFAULT_HEMI_GROUND);
-      hemiLight.intensity = DEFAULT_HEMI_INTENSITY;
-      if (scene.fog) scene.fog.color.setHex(DEFAULT_FOG_COLOR);
+      officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
+      sunLight.color.setHex(0xffb862);
+      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.88 : 1.28);
+      hemiLight.color.setHex(0xffe2b5);
+      hemiLight.groundColor.setHex(0x2d3522);
+      hemiLight.intensity = isBaseline ? 0.62 : 0.36;
+      if (scene.fog) scene.fog.color.setHex(0x2b251c);
       if (bloomCompositeMat) {
-        bloomCompositeMat.uniforms.uSharpen.value = 0.0;
-        bloomCompositeMat.uniforms.uOfficeGrade.value = 0.0;
+        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
+        bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
       }
     }
   }
+  applyMapBaseLighting();
 
   function applyWaveMutator(mutId) {
     activeMutator = mutId ? WAVE_MUTATORS.find(m => m.id === mutId) || null : null;
@@ -6044,8 +6382,40 @@
   // =========================================================
   // THERMAL JUMP PADS & EXPLOSIVE FERTILIZER BARRELS
   // =========================================================
+  const JUMP_PAD_COORDS_BY_MAP = {
+    greenhouse: [[0, -13.5], [0, 13.5], [-13.5, 0], [13.5, 0]],
+    office:     [[0, -13.0], [0, 13.0], [-13.0, 0], [13.0, 0]]
+  };
+
+  function isJumpPadSpotClear(px, pz) {
+    const padR = 2.05;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (c.minY && c.minY > 1.6) continue;
+      if (px + padR > c.minX && px - padR < c.maxX && pz + padR > c.minZ && pz - padR < c.maxZ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function repositionJumpPadsForMap(mapId) {
+    const list = JUMP_PAD_COORDS_BY_MAP[mapId] || JUMP_PAD_COORDS_BY_MAP.greenhouse;
+    for (let i = 0; i < jumpPads.length && i < list.length; i++) {
+      let [px, pz] = list[i];
+      if (!isJumpPadSpotClear(px, pz)) {
+        const offsets = [[0, 2.5], [0, -2.5], [2.5, 0], [-2.5, 0], [3.5, 3.5], [-3.5, -3.5]];
+        for (const [ox, oz] of offsets) {
+          if (isJumpPadSpotClear(px + ox, pz + oz)) { px += ox; pz += oz; break; }
+        }
+      }
+      jumpPads[i].pos.set(px, 0, pz);
+      jumpPads[i].group.position.set(px, 0.04, pz);
+    }
+  }
+
   function buildJumpPads() {
-    const padCoords = [[-19, -19], [19, -19], [-19, 19], [19, 19]];
+    const padCoords = JUMP_PAD_COORDS_BY_MAP.greenhouse;
     const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.75 });
     const glowMat = new THREE.MeshStandardMaterial({
       color: 0x2dd4bf,
@@ -6070,6 +6440,7 @@
     });
   }
   buildJumpPads();
+  repositionJumpPadsForMap(selectedMap);
 
   function updateJumpPads(dt) {
     const feetY = player.pos.y - PLAYER_EYE_HEIGHT;
@@ -6345,7 +6716,7 @@
     const cqMult = selectedChallenge === 'close_quarters' ? 1.25 : 1.0;
     const mutMult = activeMutator && activeMutator.id === 'glass_cannon' ? 1.75 : 1.0;
     const isAirCrit = !player.onGround || player.sliding || player.dashTimer > 0;
-    const meleeDmg = Math.round(54 * mods.damageMult * floorLavaMult * cqMult * mutMult * (isAirCrit ? 1.35 : 1.0));
+    const meleeDmg = Math.round(54 * mods.damageMult * floorLavaMult * cqMult * mutMult * (isAirCrit ? 1.35 : 1.0) * (adminState.oneHitKill ? 12 : 1));
 
     let anyHit = false;
     for (let i = enemies.length - 1; i >= 0; i--) {
@@ -7600,13 +7971,13 @@
     if (player.reloading || player.fireCooldown > 0) return;
     const w = getWeaponStats(player.weaponKey);
 
-    if (!activeBuffs.hypermag && player.ammo[player.weaponKey] <= 0) {
+    if (!activeBuffs.hypermag && !adminState.infAmmo && player.ammo[player.weaponKey] <= 0) {
       SFX.empty();
       startReload();
       return;
     }
 
-    if (!activeBuffs.hypermag) player.ammo[player.weaponKey]--;
+    if (!activeBuffs.hypermag && !adminState.infAmmo) player.ammo[player.weaponKey]--;
     player.fireCooldown = w.fireRate;
     player.recoilOffset = Math.min(0.18, player.recoilOffset + w.recoil);
 
@@ -7892,6 +8263,7 @@
   function damagePlayer(rawAmount) {
     if (gameState !== 'playing') return;
     if (gameMode === 'practice') return;
+    if (adminState.godMode) return;
     if (player.invulnTimer > 0) return;
     const mutMult = activeMutator && activeMutator.id === 'glass_cannon' ? 1.75 : 1.0;
     const totalDR = Math.min(0.85, mods.damageReduction + (activeBuffs.aegis ? 0.5 : 0));
@@ -8688,9 +9060,204 @@
   });
 
   // =========================================================
+  // PASSWORD-PROTECTED ADMIN PANEL (Hotkey: ` , Code: bocilborosair)
+  // =========================================================
+  const adminOverlayEl = document.getElementById('admin-overlay');
+  const adminLockViewEl = document.getElementById('admin-lock-view');
+  const adminControlsViewEl = document.getElementById('admin-controls-view');
+  const adminCodeInputEl = document.getElementById('admin-code-input');
+  const adminCodeErrorEl = document.getElementById('admin-code-error');
+
+  function syncAdminButtons() {
+    const setBtn = (id, label, on) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = `${label}: ${on ? 'ON' : 'OFF'}`;
+      el.classList.toggle('active', !!on);
+    };
+    setBtn('btn-adm-god', '🛡 GOD MODE', adminState.godMode);
+    setBtn('btn-adm-ammo', '∞ INFINITE AMMO', adminState.infAmmo);
+    setBtn('btn-adm-speed', '⚡ SUPER SPEED', adminState.superSpeed);
+    setBtn('btn-adm-ohk', '💀 ONE-HIT KILL', adminState.oneHitKill);
+    const ghBtn = document.getElementById('btn-adm-map-gh');
+    const offBtn = document.getElementById('btn-adm-map-off');
+    if (ghBtn) ghBtn.classList.toggle('active', selectedMap === 'greenhouse');
+    if (offBtn) offBtn.classList.toggle('active', selectedMap === 'office');
+  }
+
+  function openAdminPanel() {
+    if (!adminOverlayEl || adminState.open) return;
+    adminState.open = true;
+    adminState.prevState = gameState;
+    if (gameState === 'playing') {
+      gameState = 'paused';
+      if (document.pointerLockElement) document.exitPointerLock();
+    }
+    adminOverlayEl.classList.remove('hidden');
+    if (adminState.unlocked) {
+      if (adminLockViewEl) adminLockViewEl.classList.add('hidden');
+      if (adminControlsViewEl) adminControlsViewEl.classList.remove('hidden');
+      syncAdminButtons();
+    } else {
+      if (adminLockViewEl) adminLockViewEl.classList.remove('hidden');
+      if (adminControlsViewEl) adminControlsViewEl.classList.add('hidden');
+      if (adminCodeErrorEl) adminCodeErrorEl.classList.add('hidden');
+      if (adminCodeInputEl) {
+        adminCodeInputEl.value = '';
+        setTimeout(() => adminCodeInputEl.focus(), 30);
+      }
+    }
+  }
+
+  function closeAdminPanel() {
+    if (!adminOverlayEl || !adminState.open) return;
+    adminState.open = false;
+    adminOverlayEl.classList.add('hidden');
+    if (adminState.prevState === 'playing' && gameState === 'paused') {
+      gameState = 'playing';
+      renderer.domElement.requestPointerLock();
+    }
+    adminState.prevState = null;
+  }
+
+  function attemptAdminUnlock() {
+    if (!adminCodeInputEl) return;
+    if (adminCodeInputEl.value.trim() === ADMIN_PASSCODE) {
+      adminState.unlocked = true;
+      if (adminCodeErrorEl) adminCodeErrorEl.classList.add('hidden');
+      if (adminLockViewEl) adminLockViewEl.classList.add('hidden');
+      if (adminControlsViewEl) adminControlsViewEl.classList.remove('hidden');
+      syncAdminButtons();
+      showBanner('ADMIN PANEL UNLOCKED', 1.6);
+    } else {
+      if (adminCodeErrorEl) adminCodeErrorEl.classList.remove('hidden');
+      adminCodeInputEl.value = '';
+      adminCodeInputEl.focus();
+    }
+  }
+
+  const _admBind = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('click', fn);
+  };
+  _admBind('btn-admin-unlock', attemptAdminUnlock);
+  _admBind('btn-admin-cancel', closeAdminPanel);
+  _admBind('btn-adm-close', closeAdminPanel);
+  _admBind('btn-adm-lock', () => {
+    adminState.unlocked = false;
+    if (adminLockViewEl) adminLockViewEl.classList.remove('hidden');
+    if (adminControlsViewEl) adminControlsViewEl.classList.add('hidden');
+    if (adminCodeInputEl) { adminCodeInputEl.value = ''; adminCodeInputEl.focus(); }
+  });
+  if (adminCodeInputEl) {
+    adminCodeInputEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); attemptAdminUnlock(); }
+      if (e.key === 'Escape') { e.preventDefault(); closeAdminPanel(); }
+    });
+  }
+  _admBind('btn-adm-god', () => {
+    adminState.godMode = !adminState.godMode;
+    syncAdminButtons();
+    showBanner(`GOD MODE: ${adminState.godMode ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-ammo', () => {
+    adminState.infAmmo = !adminState.infAmmo;
+    if (adminState.infAmmo) {
+      player.reloading = false;
+      Object.keys(player.ammo).forEach(k => { player.ammo[k] = getWeaponStats(k).maxAmmo; });
+      updateHUD();
+    }
+    syncAdminButtons();
+    showBanner(`INFINITE AMMO: ${adminState.infAmmo ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-speed', () => {
+    adminState.superSpeed = !adminState.superSpeed;
+    mods.moveSpeedMult += adminState.superSpeed ? 0.65 : -0.65;
+    mods.jumpMult += adminState.superSpeed ? 0.35 : -0.35;
+    syncAdminButtons();
+    showBanner(`SUPER SPEED: ${adminState.superSpeed ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-ohk', () => {
+    adminState.oneHitKill = !adminState.oneHitKill;
+    syncAdminButtons();
+    showBanner(`ONE-HIT KILL: ${adminState.oneHitKill ? 'ON' : 'OFF'}`, 1.4);
+  });
+  _admBind('btn-adm-heal', () => {
+    player.hp = player.maxHp;
+    player.reloading = false;
+    Object.keys(player.ammo).forEach(k => { player.ammo[k] = getWeaponStats(k).maxAmmo; });
+    updateHUD();
+    showBanner('FULL HEAL & AMMO RESTORED', 1.4);
+  });
+  _admBind('btn-adm-killall', () => {
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      if (enemies[i].hp > 0) { enemies[i].hp = 0; killEnemy(enemies[i], true); }
+    }
+    showBanner('ALL ENEMIES ELIMINATED', 1.4);
+  });
+  _admBind('btn-adm-wave', () => {
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      if (enemies[i].hp > 0) { enemies[i].hp = 0; killEnemy(enemies[i], false); }
+    }
+    wave++;
+    spawnWave(wave);
+    updateHUD();
+    showBanner(`SKIPPED TO WAVE ${wave}`, 1.6);
+  });
+  _admBind('btn-adm-level', () => {
+    closeAdminPanel();
+    openLevelUpModal(true);
+  });
+  _admBind('btn-adm-score', () => {
+    score += 5000;
+    updateHUD();
+    showBanner('+5,000 SCORE ADDED', 1.4);
+  });
+  _admBind('btn-adm-seeds', () => {
+    metaState.seeds = (metaState.seeds || 0) + 500;
+    if (typeof saveMeta === 'function') saveMeta();
+    const ms = document.getElementById('menu-seeds');
+    if (ms) ms.textContent = metaState.seeds;
+    showBanner('+500 SUN SEEDS ADDED', 1.4);
+  });
+  _admBind('btn-adm-pod', () => {
+    if (typeof spawnSupplyPod === 'function') spawnSupplyPod();
+    showBanner('SUPPLY POD DEPLOYED', 1.4);
+  });
+  _admBind('btn-adm-weapons', () => {
+    player.unlockedWeapons.rifle = true;
+    player.unlockedWeapons.shotgun = true;
+    player.unlockedWeapons.railgun = true;
+    Object.keys(player.ammo).forEach(k => { player.ammo[k] = getWeaponStats(k).maxAmmo; });
+    updateHUD();
+    showBanner('ALL WEAPONS UNLOCKED', 1.4);
+  });
+  _admBind('btn-adm-map-gh', () => {
+    setActiveMap('greenhouse');
+    syncAdminButtons();
+    showBanner('MAP: GREENHOUSE', 1.4);
+  });
+  _admBind('btn-adm-map-off', () => {
+    setActiveMap('office');
+    syncAdminButtons();
+    showBanner('MAP: OFFICE', 1.4);
+  });
+
+  // =========================================================
   // INPUT LISTENERS
   // =========================================================
   window.addEventListener('keydown', e => {
+    if ((e.code === 'Backquote' || e.key === '`') && !e.repeat) {
+      e.preventDefault();
+      if (adminState.open) closeAdminPanel();
+      else openAdminPanel();
+      return;
+    }
+    if (adminState.open) {
+      if (e.code === 'Escape') { e.preventDefault(); closeAdminPanel(); }
+      return;
+    }
+
     keys[e.code] = true;
 
     if (gameState === 'levelup') {

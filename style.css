@@ -2194,3 +2194,85 @@ kbd {
   color: #052e16;
   font-weight: 900;
 }
+
+/* =========================================================
+   ADMIN PANEL MODAL (HOTKEY: ` )
+   ========================================================= */
+.admin-card {
+  max-width: 520px;
+}
+
+.admin-auth-box {
+  margin: 14px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-input {
+  width: 100%;
+  padding: 11px 14px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: #fef08a;
+  background: rgba(9, 15, 22, 0.92);
+  border: 2px solid rgba(250, 204, 21, 0.45);
+  border-radius: 8px;
+  outline: none;
+  text-align: center;
+}
+
+.admin-input:focus {
+  border-color: #fde047;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.35);
+}
+
+.admin-error {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fb7185;
+  letter-spacing: 0.6px;
+}
+
+.admin-section-label {
+  margin-top: 10px;
+  margin-bottom: 6px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
+  color: #fbbf24;
+  text-align: left;
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.admin-btn {
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: transform 0.1s, border-color 0.15s, background 0.15s;
+}
+
+.admin-btn:hover {
+  transform: translateY(-1px);
+  border-color: #fbbf24;
+  background: rgba(30, 41, 59, 0.95);
+}
+
+.admin-btn.active {
+  background: linear-gradient(135deg, rgba(22, 163, 74, 0.9), rgba(101, 163, 13, 0.9));
+  border-color: #86efac;
+  color: #052e16;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.35);
+}

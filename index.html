@@ -399,6 +399,59 @@
     </div>
   </div>
 
+  <!-- Password-Protected Admin Panel Overlay (Hotkey: ` ) -->
+  <div id="admin-overlay" class="overlay hidden">
+    <div class="card admin-card">
+      <!-- Password Lock View -->
+      <div id="admin-lock-view">
+        <div class="badge danger">RESTRICTED ACCESS</div>
+        <h2>🔐 ADMIN PANEL</h2>
+        <p class="subtitle">Masukkan kode rahasia untuk membuka panel kontrol admin.</p>
+        <div class="admin-auth-box">
+          <input type="password" id="admin-code-input" class="admin-input" placeholder="Masukkan kode..." autocomplete="off" />
+          <div id="admin-code-error" class="admin-error hidden">Kode salah! Akses ditolak.</div>
+        </div>
+        <div class="btn-row" style="margin-top: 14px;">
+          <button type="button" id="btn-admin-unlock" class="btn-primary">UNLOCK</button>
+          <button type="button" id="btn-admin-cancel" class="btn-secondary">TUTUP</button>
+        </div>
+      </div>
+
+      <!-- Unlocked Admin Controls View -->
+      <div id="admin-controls-view" class="hidden">
+        <div class="badge level-badge">ADMIN ACCESS GRANTED</div>
+        <h2>⚡ ADMIN CONTROL PANEL</h2>
+        <div class="admin-section-label">CHEAT TOGGLES</div>
+        <div class="admin-grid">
+          <button type="button" id="btn-adm-god" class="admin-btn">🛡 GOD MODE: OFF</button>
+          <button type="button" id="btn-adm-ammo" class="admin-btn">∞ INFINITE AMMO: OFF</button>
+          <button type="button" id="btn-adm-speed" class="admin-btn">⚡ SUPER SPEED: OFF</button>
+          <button type="button" id="btn-adm-ohk" class="admin-btn">💀 ONE-HIT KILL: OFF</button>
+        </div>
+        <div class="admin-section-label">INSTANT ACTIONS</div>
+        <div class="admin-grid">
+          <button type="button" id="btn-adm-heal" class="admin-btn">❤ FULL HEAL &amp; AMMO</button>
+          <button type="button" id="btn-adm-killall" class="admin-btn">💥 KILL ALL ENEMIES</button>
+          <button type="button" id="btn-adm-wave" class="admin-btn">🌊 NEXT WAVE</button>
+          <button type="button" id="btn-adm-level" class="admin-btn">⭐ LEVEL UP MENU</button>
+          <button type="button" id="btn-adm-score" class="admin-btn">💰 +5,000 SCORE</button>
+          <button type="button" id="btn-adm-seeds" class="admin-btn">🌱 +500 SUN SEEDS</button>
+          <button type="button" id="btn-adm-pod" class="admin-btn">📦 SPAWN SUPPLY POD</button>
+          <button type="button" id="btn-adm-weapons" class="admin-btn">🔫 UNLOCK ALL WEAPONS</button>
+        </div>
+        <div class="admin-section-label">QUICK MAP SWITCH</div>
+        <div class="admin-grid">
+          <button type="button" id="btn-adm-map-gh" class="admin-btn">🌿 MAP: GREENHOUSE</button>
+          <button type="button" id="btn-adm-map-off" class="admin-btn">🏢 MAP: OFFICE</button>
+        </div>
+        <div class="btn-row" style="margin-top: 14px;">
+          <button type="button" id="btn-adm-lock" class="btn-secondary">🔒 LOCK</button>
+          <button type="button" id="btn-adm-close" class="btn-primary">TUTUP [ ` ]</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Three.js r148 UMD (kompatibel lokal file:// maupun GitHub Pages HTTPS) -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.148.0/build/three.min.js"></script>
   <script src="assets/models/laserGun.bundle.js"></script>
