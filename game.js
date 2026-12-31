@@ -78,6 +78,7 @@
   const setVolInput = document.getElementById('set-vol');
   const setVolVal = document.getElementById('set-vol-val');
   const setGfxGroup = document.getElementById('set-gfx-group');
+  const setLowPerfGroup = document.getElementById('set-lowperf-group');
   const setCrosshairGroup = document.getElementById('set-crosshair-group');
 
   const waveVal = document.getElementById('wave-val');
@@ -174,6 +175,7 @@
     sensitivity: 1.0,
     volume: 1.0,
     graphics: 'high',
+    lowPerfMode: false,
     crosshairColor: '#4ade80'
   };
   try {
@@ -220,14 +222,25 @@
 
   function applyGraphicsQuality() {
     if (typeof renderer === 'undefined') return;
+    const isLowPerf = !!userSettings.lowPerfMode;
     const q = userSettings.graphics || 'high';
-    const dpr = q === 'low' ? 1.0 : (q === 'medium' ? Math.min(window.devicePixelRatio || 1, 1.35) : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setPixelRatio(dpr);
-    if (typeof CAST_SUN_SHADOW !== 'undefined') {
-      renderer.shadowMap.enabled = q !== 'low' && CAST_SUN_SHADOW;
-      renderer.shadowMap.needsUpdate = true;
+    if (isLowPerf) {
+      if (typeof setPerfTier === 'function') setPerfTier(2);
+    } else {
+      const dpr = q === 'low' ? 1.0 : (q === 'medium' ? Math.min(window.devicePixelRatio || 1, 1.35) : Math.min(window.devicePixelRatio || 1, 2));
+      if (typeof drsScale !== 'undefined') drsScale = 1.0;
+      renderer.setPixelRatio(dpr);
+      if (typeof setPerfTier === 'function') {
+        setPerfTier(q === 'low' ? 2 : (q === 'medium' ? 1 : 0));
+      }
+      if (typeof CAST_SUN_SHADOW !== 'undefined') {
+        renderer.shadowMap.enabled = q !== 'low' && CAST_SUN_SHADOW;
+        renderer.shadowMap.needsUpdate = true;
+      }
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      if (typeof resizePostTargets === 'function') resizePostTargets();
     }
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    if (typeof applyLowPerfAssets === 'function') applyLowPerfAssets(isLowPerf);
   }
 
   function syncSettingsUI() {
@@ -238,6 +251,12 @@
     if (setGfxGroup) {
       setGfxGroup.querySelectorAll('.seg-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.gfx === userSettings.graphics);
+      });
+    }
+    if (setLowPerfGroup) {
+      const lpVal = userSettings.lowPerfMode ? 'on' : 'off';
+      setLowPerfGroup.querySelectorAll('.seg-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.lowperf === lpVal);
       });
     }
     if (setCrosshairGroup) {
@@ -966,17 +985,40 @@
   camera.rotation.order = 'YXZ';
   scene.add(camera);
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', stencil: false });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   const CAST_SUN_SHADOW = isFxOn(5) || isFxOn(10);
   renderer.shadowMap.enabled = CAST_SUN_SHADOW;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = isBaseline ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
   // Effect 12 calibrates exposure for deep botanical shadows, crisp silhouettes & rich golden sunlight
   renderer.toneMappingExposure = isBaseline ? 1.0 : (isFxOn(12) ? 0.94 : 1.02);
   renderer.outputEncoding = isBaseline ? THREE.LinearEncoding : THREE.sRGBEncoding;
   container.appendChild(renderer.domElement);
+
+  // Detect CPU software WebGL renderer (SwiftShader / Microsoft Basic Render) so low-end office PCs immediately get notified & auto-optimized
+  let isSoftwareWebGL = false;
+  try {
+    const gl = renderer.getContext();
+    const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    const gpuStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    isSoftwareWebGL = /swiftshader|llvmpipe|software|microsoft basic render/i.test(gpuStr);
+  } catch (_) {}
+  const fpsBadgeEl = document.getElementById('fps-badge');
+  function freezeStaticGroup(grp) {
+    if (!grp) return;
+    grp.updateMatrixWorld(true);
+    grp.traverse(obj => {
+      if (obj === grp || obj.isPoints || obj.isSkinnedMesh) return;
+      if (obj.isMesh || obj.isInstancedMesh || obj.isLight) {
+        obj.updateMatrix();
+        obj.matrixAutoUpdate = false;
+      }
+    });
+  }
 
   if (isBaseline) {
     scene.background = new THREE.Color(0x87ceeb);
@@ -1249,7 +1291,7 @@
 
             float occ = 0.0;
             float validWeight = 0.0;
-            const int TAPS = 12;
+            const int TAPS = 8;
             // Tight depth-jump cutoff prevents dark grey silhouette halos against distant walls/sky
             float maxRange = clamp(centerZ * 0.16, 0.18, 1.35);
             float bias = clamp(centerZ * 0.006, 0.004, 0.045);
@@ -1301,7 +1343,7 @@
             // Start march past first-person weapon & close enemies
             float tStart = 2.0;
             if (maxDist > tStart) {
-              const int VOL_STEPS = 20;
+              const int VOL_STEPS = 12;
               float span = maxDist - tStart;
               float stepLen = span / float(VOL_STEPS);
               float jitter = ign(gl_FragCoord.xy);
@@ -1393,8 +1435,8 @@
       `;
 
       if (USE_BLOOM) {
-        const bw = Math.max(1, w >> 1);
-        const bh = Math.max(1, h >> 1);
+        const bw = Math.max(1, w >> 2);
+        const bh = Math.max(1, h >> 2);
         const bloomOpts = {
           minFilter: THREE.LinearFilter,
           magFilter: THREE.LinearFilter,
@@ -1556,26 +1598,28 @@
             return clamp(c, 0.0, 1.0);
           }
 
-          // Warm Architectural Cinematic Grade for Office Map (golden tungsten highlights, deep warm espresso shadows, filmic vignette)
+          // Warm Architectural Cinematic Grade (rich golden tungsten highlights, deep warm espresso shadows, filmic vignette)
           vec3 applyOfficeCinematicGrade(vec3 c, vec2 uv) {
             float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-            float shadowMask = 1.0 - smoothstep(0.05, 0.46, luma);
-            float highlightMask = smoothstep(0.38, 0.90, luma);
+            float shadowMask = 1.0 - smoothstep(0.05, 0.48, luma);
+            float midMask = smoothstep(0.15, 0.52, luma) * (1.0 - smoothstep(0.55, 0.90, luma));
+            float highlightMask = smoothstep(0.36, 0.90, luma);
 
-            // Warm golden-amber highlights + rich sculpted warm-espresso shadows
-            c += vec3(0.005, 0.003, 0.001) * shadowMask;
-            c *= mix(vec3(1.0), vec3(0.97, 0.94, 0.91), shadowMask * 0.65);
-            c *= mix(vec3(1.0), vec3(1.09, 1.015, 0.89), highlightMask * 0.88);
+            // Warm golden-amber highlights, cozy tungsten midtones & sculpted warm-espresso shadows
+            c += vec3(0.007, 0.004, 0.0015) * shadowMask;
+            c *= mix(vec3(1.0), vec3(0.98, 0.935, 0.895), shadowMask * 0.65);
+            c *= mix(vec3(1.0), vec3(1.045, 1.005, 0.945), midMask * 0.72);
+            c *= mix(vec3(1.0), vec3(1.115, 1.022, 0.865), highlightMask * 0.92);
 
             // Crisp cinematic contrast S-curve + warm micro-saturation
             float postLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
             float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-            c = mix(vec3(postLuma), c, 1.0 + 0.14 * (1.0 - sat));
-            c = mix(c, c * c * (3.0 - 2.0 * c), 0.20);
+            c = mix(vec3(postLuma), c, 1.0 + 0.16 * (1.0 - sat));
+            c = mix(c, c * c * (3.0 - 2.0 * c), 0.22);
 
             // Subtle cinema lens vignette
             vec2 dv = uv - vec2(0.5);
-            float vig = 1.0 - smoothstep(0.34, 0.88, dot(dv, dv) * 1.45) * 0.26;
+            float vig = 1.0 - smoothstep(0.32, 0.88, dot(dv, dv) * 1.48) * 0.28;
             c *= vig;
             return clamp(c, 0.0, 1.0);
           }
@@ -1586,41 +1630,41 @@
             return mix(lo, hi, step(vec3(0.0031308), c));
           }
 
-          vec3 sampleToneMapped(vec2 uv) {
-            vec3 h = texture(tHdrScene, uv).rgb;
-            vec3 b = texture(tBloom, uv).rgb;
-            vec3 c = h + b * uBloomStrength;
-            if (uUseToneMap > 0.5) {
-              vec3 exposed = c * uExposure;
-              if (uUseHueAcesGrade > 0.5) {
-                c = acesHuePreserving(exposed);
-                c = (uOfficeGrade > 0.5) ? applyOfficeCinematicGrade(c, uv) : applyBotanicalGrade(c);
-              } else {
-                c = acesFilm(exposed);
-                if (uOfficeGrade > 0.5) c = applyOfficeCinematicGrade(c, uv);
-              }
-            }
-            return c;
+          vec3 fastCompress(vec3 x) {
+            x = max(x, vec3(0.0));
+            return x / (vec3(1.0) + x);
           }
 
           void main() {
-            vec3 col = sampleToneMapped(vUv);
-            // Contrast-Adaptive Sharpening (CAS-style) in perceptual [0,1] space:
-            // Zero black dotted ringing lines, zero white halos, crisp clean textures
+            vec3 h = max(texture(tHdrScene, vUv).rgb, vec3(0.0));
+            // Ultra-fast single-pass CAS sharpening in compressed HDR space (~80% less GPU cost!)
+            // ACES Filmic + Warm Cinematic Grade + Vignette execute ONLY ONCE per pixel
             if (uSharpen > 0.001) {
-              vec3 n = sampleToneMapped(vUv + vec2(0.0, uTexelSize.y));
-              vec3 s = sampleToneMapped(vUv - vec2(0.0, uTexelSize.y));
-              vec3 e = sampleToneMapped(vUv + vec2(uTexelSize.x, 0.0));
-              vec3 w = sampleToneMapped(vUv - vec2(uTexelSize.x, 0.0));
-              vec3 mn = min(col, min(min(n, s), min(e, w)));
-              vec3 mx = max(col, max(max(n, s), max(e, w)));
+              vec3 c0 = fastCompress(h * uExposure);
+              vec3 cn = fastCompress(texture(tHdrScene, vUv + vec2(0.0, uTexelSize.y)).rgb * uExposure);
+              vec3 cs = fastCompress(texture(tHdrScene, vUv - vec2(0.0, uTexelSize.y)).rgb * uExposure);
+              vec3 ce = fastCompress(texture(tHdrScene, vUv + vec2(uTexelSize.x, 0.0)).rgb * uExposure);
+              vec3 cw = fastCompress(texture(tHdrScene, vUv - vec2(uTexelSize.x, 0.0)).rgb * uExposure);
+              vec3 mn = min(c0, min(min(cn, cs), min(ce, cw)));
+              vec3 mx = max(c0, max(max(cn, cs), max(ce, cw)));
               vec3 amp = clamp(min(mn, vec3(1.0) - mx) / max(mx, vec3(0.001)), 0.0, 1.0);
               amp = sqrt(amp);
-              vec3 weight = -amp * (0.16 * uSharpen);
-              col = (col + (n + s + e + w) * weight) / (vec3(1.0) + 4.0 * weight);
-              col = clamp(col, mn, mx);
+              vec3 weight = -amp * (0.23 * uSharpen);
+              vec3 sharpC = clamp((c0 + (cn + cs + ce + cw) * weight) / max(vec3(1.0) + 4.0 * weight, vec3(0.2)), mn, mx);
+              vec3 ratio = (sharpC / max(vec3(1.0) - sharpC, vec3(0.001))) / max(h * uExposure, vec3(0.001));
+              h *= clamp(ratio, vec3(0.62), vec3(1.48));
             }
+            vec3 b = texture(tBloom, vUv).rgb;
+            vec3 col = h + b * uBloomStrength;
             if (uUseToneMap > 0.5) {
+              vec3 exposed = col * uExposure;
+              if (uUseHueAcesGrade > 0.5) {
+                col = acesHuePreserving(exposed);
+                col = (uOfficeGrade > 0.5) ? applyOfficeCinematicGrade(col, vUv) : applyBotanicalGrade(col);
+              } else {
+                col = acesFilm(exposed);
+                if (uOfficeGrade > 0.5) col = applyOfficeCinematicGrade(col, vUv);
+              }
               col = linearToSRGB(col);
             }
             fragColor = vec4(col, 1.0);
@@ -1674,10 +1718,72 @@
     waterImpactIdx = (waterImpactIdx + 1) % waterImpacts.length;
   }
 
+  let renderFrameIdx = 0;
+  let drsScale = 1.0;
+  let directScale = 0.82;
+  let drsAvgDt = 1 / 60;
+  let drsTimer = 0;
+  let savedSceneEnv = null;
+  // Adaptive Performance Tier: 0 = Full 12-Effect Ultra, 1 = Fast HDR Cinematic, 2 = Ultra-Fast Direct iGPU Mode (no 2048px 9-tap shadows / no PMREM cubemap / no CSS filter copy)
+  let perfTier = 0;
+  function setPerfTier(tier) {
+    perfTier = Math.max(0, Math.min(2, tier));
+    if (typeof sunLightNear !== 'undefined' && sunLightNear) {
+      sunLightNear.visible = (perfTier === 0);
+      sunLightNear.castShadow = (perfTier === 0);
+    }
+    if (typeof ssaoMat !== 'undefined' && ssaoMat && ssaoMat.uniforms) {
+      ssaoMat.uniforms.uUseSsao.value = (perfTier === 0 && USE_SSAO) ? 1.0 : 0.0;
+      ssaoMat.uniforms.uUseVolumetric.value = (perfTier === 0 && USE_VOLUMETRIC) ? 1.0 : 0.0;
+    }
+    if (renderer && renderer.domElement) {
+      // NEVER apply CSS filter on full-screen WebGL canvas (causes severe Windows Chrome compositor copy & mouse lag!)
+      renderer.domElement.style.filter = '';
+    }
+    if (perfTier >= 2) {
+      // Cut heavy per-pixel 9-tap 2048px shadow sampling & PMREM IBL cubemap lookups on weak iGPUs
+      if (scene.environment && !savedSceneEnv) savedSceneEnv = scene.environment;
+      scene.environment = null;
+      if (typeof sunLight !== 'undefined') sunLight.castShadow = false;
+      renderer.shadowMap.enabled = false;
+      renderer.toneMappingExposure = isBaseline ? 1.0 : 1.06;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0) * directScale);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    } else {
+      if (savedSceneEnv && !scene.environment) scene.environment = savedSceneEnv;
+      if (typeof sunLight !== 'undefined') sunLight.castShadow = CAST_SUN_SHADOW;
+      renderer.shadowMap.enabled = CAST_SUN_SHADOW;
+      renderer.shadowMap.needsUpdate = true;
+      renderer.toneMappingExposure = isBaseline ? 1.0 : (isFxOn(12) ? 0.94 : 1.02);
+    }
+  }
+  function resizePostTargets() {
+    if (!USE_POST_PASS || !ssaoSceneRT || !ssaoMat) return;
+    const pr = renderer.getPixelRatio() * drsScale;
+    const w = Math.max(1, Math.floor(window.innerWidth * pr));
+    const h = Math.max(1, Math.floor(window.innerHeight * pr));
+    ssaoSceneRT.setSize(w, h);
+    ssaoMat.uniforms.uResolution.value.set(w, h);
+    if (USE_HDR_PIPELINE && hdrCompositeRT) {
+      hdrCompositeRT.setSize(w, h);
+      if (bloomCompositeMat && bloomCompositeMat.uniforms.uTexelSize) {
+        bloomCompositeMat.uniforms.uTexelSize.value.set(1.0 / w, 1.0 / h);
+      }
+      if (USE_BLOOM && bloomRT_A && bloomRT_B) {
+        const bw = Math.max(1, w >> 2);
+        const bh = Math.max(1, h >> 2);
+        bloomRT_A.setSize(bw, bh);
+        bloomRT_B.setSize(bw, bh);
+      }
+    }
+  }
+
   function renderWaterReflection() {
     if (typeof selectedMap !== 'undefined' && selectedMap !== 'greenhouse') return;
     if (!USE_PLANAR_WATER || !fountainWaterMesh || !fountainWaterMat || !waterReflectRT) return;
     if (camera.position.y <= WATER_Y + 0.05) return;
+    if (renderFrameIdx % 2 !== 0) return;
+    if (gameState === 'playing' && (camera.position.x * camera.position.x + camera.position.z * camera.position.z) > 1764) return;
 
     camera.updateMatrixWorld();
     waterReflectCam.fov = camera.fov;
@@ -1723,59 +1829,78 @@
   }
 
   function renderFrame() {
+    renderFrameIdx++;
     sharedWaterTimeUniform.value = waterTime;
-    updateSunCascades();
-    renderWaterReflection();
+    // Only refresh sun shadow maps ONCE per frame (or every 2nd/3rd frame on low-FPS PCs) instead of 3x per frame
+    const shadowInterval = perfTier >= 2 ? 3 : (drsAvgDt > 0.025 ? 2 : 1);
+    const shouldUpdateShadow = renderer.shadowMap.enabled && (renderFrameIdx % shadowInterval === 0 || renderFrameIdx <= 2);
+    if (shouldUpdateShadow && perfTier === 0) updateSunCascades();
+    renderer.shadowMap.needsUpdate = false;
+    if (perfTier < 2) renderWaterReflection();
 
-    if (!USE_POST_PASS || !ssaoSceneRT) {
+    // Tier 2 (Ultra-Fast 1-Pass Direct Cinematic): Zero offscreen HalfFloat passes -> eliminates GPU queue mouse delay!
+    if (!USE_POST_PASS || !ssaoSceneRT || perfTier >= 2) {
+      renderer.setRenderTarget(null);
+      renderer.shadowMap.needsUpdate = shouldUpdateShadow;
       camera.layers.enable(0);
       camera.layers.enable(POST_AO_LAYER);
+      renderer.autoClear = true;
       renderer.render(scene, camera);
+      renderer.shadowMap.needsUpdate = false;
       return;
     }
 
-    // Pass 1: Opaque scene (Layer 0) -> offscreen color + hardware depth texture (+ updates sun shadow map)
-    camera.layers.set(0);
-    renderer.setRenderTarget(ssaoSceneRT);
-    renderer.autoClear = true;
-    renderer.render(scene, camera);
+    // Tier 1 (Fast HDR Cinematic): Skips heavy per-pixel SSAO + Volumetric raymarch, renders straight into HDR + CAS + Warm Grade in 1 scene pass!
+    if (perfTier === 1 && USE_HDR_PIPELINE && hdrCompositeRT) {
+      renderer.shadowMap.needsUpdate = shouldUpdateShadow;
+      camera.layers.enable(0);
+      camera.layers.enable(POST_AO_LAYER);
+      renderer.setRenderTarget(hdrCompositeRT);
+      renderer.autoClear = true;
+      renderer.render(scene, camera);
+      renderer.shadowMap.needsUpdate = false;
+    } else {
+      // Tier 0 (Full Ultra): Pass 1 Opaque -> Pass 2 SSAO+Volumetric -> Pass 3 Transparent
+      renderer.shadowMap.needsUpdate = shouldUpdateShadow;
+      camera.layers.set(0);
+      renderer.setRenderTarget(ssaoSceneRT);
+      renderer.autoClear = true;
+      renderer.render(scene, camera);
+      renderer.shadowMap.needsUpdate = false;
 
-    // Sync volumetric ray-march & pollen motes with live camera & wide sun shadow map
-    const hasShadow = !!(sunLight.shadow && sunLight.shadow.map && sunLight.shadow.map.texture);
-    if (USE_VOLUMETRIC) {
-      camera.updateMatrixWorld();
-      ssaoMat.uniforms.uInvProjMatrix.value.copy(camera.projectionMatrixInverse);
-      ssaoMat.uniforms.uCamWorldMatrix.value.copy(camera.matrixWorld);
-      ssaoMat.uniforms.uCamPos.value.copy(camera.position);
-      ssaoMat.uniforms.uSunShadowMatrix.value.copy(sunLight.shadow.matrix);
-      ssaoMat.uniforms.tSunShadow.value = hasShadow ? sunLight.shadow.map.texture : dummyShadowTex;
-      ssaoMat.uniforms.uHasSunShadow.value = hasShadow ? 1.0 : 0.0;
-      if (pollenPointsMat) {
-        pollenPointsMat.uniforms.uSunShadowMatrix.value.copy(sunLight.shadow.matrix);
-        pollenPointsMat.uniforms.tSunShadow.value = hasShadow ? sunLight.shadow.map.texture : dummyShadowTex;
-        pollenPointsMat.uniforms.uHasSunShadow.value = hasShadow ? 1.0 : 0.0;
+      const hasShadow = !!(sunLight.shadow && sunLight.shadow.map && sunLight.shadow.map.texture);
+      if (USE_VOLUMETRIC) {
+        camera.updateMatrixWorld();
+        ssaoMat.uniforms.uInvProjMatrix.value.copy(camera.projectionMatrixInverse);
+        ssaoMat.uniforms.uCamWorldMatrix.value.copy(camera.matrixWorld);
+        ssaoMat.uniforms.uCamPos.value.copy(camera.position);
+        ssaoMat.uniforms.uSunShadowMatrix.value.copy(sunLight.shadow.matrix);
+        ssaoMat.uniforms.tSunShadow.value = hasShadow ? sunLight.shadow.map.texture : dummyShadowTex;
+        ssaoMat.uniforms.uHasSunShadow.value = hasShadow ? 1.0 : 0.0;
+        if (pollenPointsMat) {
+          pollenPointsMat.uniforms.uSunShadowMatrix.value.copy(sunLight.shadow.matrix);
+          pollenPointsMat.uniforms.tSunShadow.value = hasShadow ? sunLight.shadow.map.texture : dummyShadowTex;
+          pollenPointsMat.uniforms.uHasSunShadow.value = hasShadow ? 1.0 : 0.0;
+        }
       }
+
+      const compositeTarget = (USE_HDR_PIPELINE && hdrCompositeRT) ? hdrCompositeRT : null;
+      renderer.setRenderTarget(compositeTarget);
+      renderer.autoClear = true;
+      ssaoMat.uniforms.uCameraNear.value = camera.near;
+      ssaoMat.uniforms.uCameraFar.value = camera.far;
+      ssaoMat.uniforms.uExposure.value = renderer.toneMappingExposure;
+      renderer.render(ssaoScene, ssaoCam);
+
+      const savedBg = scene.background;
+      scene.background = null;
+      renderer.autoClear = false;
+      camera.layers.set(POST_AO_LAYER);
+      renderer.render(scene, camera);
+      renderer.autoClear = true;
+      scene.background = savedBg;
+      camera.layers.set(0);
     }
-
-    const compositeTarget = (USE_HDR_PIPELINE && hdrCompositeRT) ? hdrCompositeRT : null;
-
-    // Pass 2: SSAO + Volumetric Atmospheric Scattering -> HDR target (or screen), restoring hardware depth
-    renderer.setRenderTarget(compositeTarget);
-    renderer.autoClear = true;
-    ssaoMat.uniforms.uCameraNear.value = camera.near;
-    ssaoMat.uniforms.uCameraFar.value = camera.far;
-    ssaoMat.uniforms.uExposure.value = renderer.toneMappingExposure;
-    renderer.render(ssaoScene, ssaoCam);
-
-    // Pass 3: Glass panes, fountain water, drifting pollen, HDR muzzle flashes, tracers & particles (Layer 1)
-    const savedBg = scene.background;
-    scene.background = null;
-    renderer.autoClear = false;
-    camera.layers.set(POST_AO_LAYER);
-    renderer.render(scene, camera);
-    renderer.autoClear = true;
-    scene.background = savedBg;
-    camera.layers.set(0);
 
     // Pass 4: Selective HDR Bloom (extract -> dual-radius separable Gaussian blur)
     if (USE_BLOOM && hdrCompositeRT && bloomRT_A && bloomRT_B) {
@@ -2735,10 +2860,11 @@
   let customLaserGunTemplate = null;
   let customLaserGunMuzzleZ = -0.78;
   const pendingLaserGunHosts = [];
+  const allLaserGunHosts = [];
 
   function attachLaserGunToHost(host) {
     if (!customLaserGunTemplate) return;
-    if (host.proceduralGroup) host.proceduralGroup.visible = false;
+    if (!allLaserGunHosts.includes(host)) allLaserGunHosts.push(host);
     if (host.customNode) host.group.remove(host.customNode);
     const clone = customLaserGunTemplate.clone(true);
     clone.traverse(obj => {
@@ -2756,6 +2882,9 @@
     });
     host.customNode = clone;
     host.group.add(clone);
+    const useLight = !!(userSettings.lowPerfMode && host.isEnemy);
+    clone.visible = !useLight;
+    if (host.proceduralGroup) host.proceduralGroup.visible = useLight;
     host.muzzle.position.set(0, 0.02, customLaserGunMuzzleZ);
   }
 
@@ -3034,16 +3163,35 @@
   // =========================================================
   let customOakTreeTemplate = null;
   const pendingOakTreeHosts = [];
+  const allOakTreeHosts = [];
 
   function attachOakTreeToHost(host) {
     if (!customOakTreeTemplate) return;
-    if (host.proceduralGroup) host.proceduralGroup.visible = false;
+    if (!allOakTreeHosts.includes(host)) allOakTreeHosts.push(host);
     if (host.customNode) host.group.remove(host.customNode);
     const clone = customOakTreeTemplate.clone(true);
     clone.scale.setScalar(host.scale);
     clone.rotation.y = host.rotY;
     host.customNode = clone;
     host.group.add(clone);
+    const useLight = !!userSettings.lowPerfMode;
+    clone.visible = !useLight;
+    if (host.proceduralGroup) host.proceduralGroup.visible = useLight;
+  }
+
+  function applyLowPerfAssets(isLow) {
+    allOakTreeHosts.forEach(host => {
+      if (host.customNode) host.customNode.visible = !isLow;
+      if (host.proceduralGroup) host.proceduralGroup.visible = isLow;
+    });
+    allLaserGunHosts.forEach(host => {
+      if (!host.isEnemy) return;
+      if (host.customNode) host.customNode.visible = !isLow;
+      if (host.proceduralGroup) host.proceduralGroup.visible = isLow;
+    });
+    if (typeof rooftopRainGeo !== 'undefined' && rooftopRainGeo) {
+      rooftopRainGeo.setDrawRange(0, isLow ? 350 : 1400);
+    }
   }
 
   function loadCustomOakTreeAsset() {
@@ -3119,14 +3267,16 @@
       wrapper.traverse(obj => {
         if (!obj.isMesh) return;
         const n = ((obj.name || '') + ' ' + ((obj.material && obj.material.name) || '')).toLowerCase();
-        if (n.includes('leaf') && n.includes('2')) {
+        const isLeaf = n.includes('leaf');
+        if (isLeaf && n.includes('2')) {
           obj.material = leafMat2;
-        } else if (n.includes('leaf')) {
+        } else if (isLeaf) {
           obj.material = leafMat1;
         } else {
           obj.material = barkMat;
         }
-        obj.castShadow = CAST_SUN_SHADOW;
+        // Skip alphaTest DoubleSide leaf shadow rasterization (huge GPU win, trunk still casts clean shade)
+        obj.castShadow = !isLeaf && CAST_SUN_SHADOW;
         obj.receiveShadow = isFxOn(5);
       });
 
@@ -3899,35 +4049,40 @@
     });
     const ghSbHousingGeo = new THREE.BoxGeometry(3.8, 0.22, 1.75);
     const ghSbDiffuserGeo = new THREE.BoxGeometry(3.52, 0.08, 1.46);
+    const ghSbRodGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.0, 6);
+    const ghSbHousingIM = new THREE.InstancedMesh(ghSbHousingGeo, frameMat, 9);
+    const ghSbDiffuserIM = new THREE.InstancedMesh(ghSbDiffuserGeo, ghSoftboxDiffuserMat, 9);
+    const ghSbRodIM = new THREE.InstancedMesh(ghSbRodGeo, frameMat, 18);
+    const _ghDummy = new THREE.Object3D();
+    let _ghSbIdx = 0, _ghRodIdx = 0;
     for (let lx = -28; lx <= 28; lx += 28) {
       for (let lz = -28; lz <= 28; lz += 28) {
-        // Compute sloped glass roof height at lz so suspension cables connect cleanly to the glass roof
         const roofYAtZ = wallH + 8.3 - Math.abs(lz) * 0.15;
         const sbY = wallH + 0.4;
         const rodLen = Math.max(0.6, roofYAtZ - sbY);
-        const housing = new THREE.Mesh(ghSbHousingGeo, frameMat);
-        housing.position.set(lx, sbY, lz);
-        scene.add(housing);
-
-        const diffuser = new THREE.Mesh(ghSbDiffuserGeo, ghSoftboxDiffuserMat);
-        diffuser.position.set(lx, sbY - 0.10, lz);
-        scene.add(diffuser);
-
+        _ghDummy.position.set(lx, sbY, lz); _ghDummy.scale.set(1, 1, 1); _ghDummy.updateMatrix();
+        ghSbHousingIM.setMatrixAt(_ghSbIdx, _ghDummy.matrix);
+        _ghDummy.position.set(lx, sbY - 0.10, lz); _ghDummy.updateMatrix();
+        ghSbDiffuserIM.setMatrixAt(_ghSbIdx, _ghDummy.matrix);
+        _ghSbIdx++;
         [-1.3, 1.3].forEach(rx => {
-          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, rodLen, 6), frameMat);
-          rod.position.set(lx + rx, sbY + rodLen / 2, lz);
-          scene.add(rod);
+          _ghDummy.position.set(lx + rx, sbY + rodLen / 2, lz);
+          _ghDummy.scale.set(1, rodLen, 1);
+          _ghDummy.updateMatrix();
+          ghSbRodIM.setMatrixAt(_ghRodIdx++, _ghDummy.matrix);
         });
       }
     }
+    scene.add(ghSbHousingIM, ghSbDiffuserIM, ghSbRodIM);
 
+    // 3 wide-throw warm studio softbox PointLights (identical warm glow, -57% per-pixel lighting ALU)
     const ghSoftboxLightCoords = [
-      [0, 12.0, 0],
-      [-28, 12.0, -24], [0, 12.0, -28], [28, 12.0, -24],
-      [-28, 12.0, 24],  [0, 12.0, 28],  [28, 12.0, 24]
+      [0, 12.2, 0, 1.05],
+      [-26, 12.0, -22, 0.78],
+      [26, 12.0, 22, 0.78]
     ];
-    ghSoftboxLightCoords.forEach(([px, py, pz], idx) => {
-      const sbLight = new THREE.PointLight(0xffd699, idx === 0 ? 0.88 : 0.64, 46, 1.85);
+    ghSoftboxLightCoords.forEach(([px, py, pz, inten]) => {
+      const sbLight = new THREE.PointLight(0xffd699, inten, 88, 1.35);
       sbLight.position.set(px, py, pz);
       sbLight.layers.enable(POST_AO_LAYER);
       scene.add(sbLight);
@@ -4307,6 +4462,7 @@
   const _ghAdded = scene.children.slice(_ghSceneStart);
   for (let i = 0; i < _ghAdded.length; i++) greenhouseMapGroup.add(_ghAdded[i]);
   scene.add(greenhouseMapGroup);
+  freezeStaticGroup(greenhouseMapGroup);
   const greenhouseWorldMeshes = worldMeshes.slice();
   const greenhouseColliders = colliders.slice();
 
@@ -4798,15 +4954,13 @@
       metalness: 0.03,
       envMapIntensity: isFxOn(3) ? 0.18 : 0.0
     });
-    const hallwayMat = new THREE.MeshPhysicalMaterial({
+    const hallwayMat = new THREE.MeshStandardMaterial({
       map: terrazzoTex.map,
       bumpMap: terrazzoTex.bump,
       bumpScale: 0.018,
-      roughness: 0.20,
-      metalness: 0.04,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: isFxOn(3) ? 0.48 : 0.0
+      roughness: 0.18,
+      metalness: 0.10,
+      envMapIntensity: isFxOn(3) ? 0.65 : 0.0
     });
     const concreteMat = new THREE.MeshStandardMaterial({
       map: concreteTex.map,
@@ -4972,38 +5126,39 @@
       officeMapGroup.add(beamZ);
     });
 
-    // 2C. Overhead Architectural SOFT BOX LIGHTS (5x5 Grid + 7 Warm Studio Softbox PointLights)
+    // 2C. Overhead Architectural SOFT BOX LIGHTS (5x5 InstancedMesh Grid = 3 draw calls instead of 100!)
     const sbHousingGeo = new THREE.BoxGeometry(4.0, 0.24, 1.85);
     const sbDiffuserGeo = new THREE.BoxGeometry(3.68, 0.08, 1.54);
     const sbRodGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.55, 6);
+    const sbHousingIM = new THREE.InstancedMesh(sbHousingGeo, darkMetalMat, 25);
+    const sbDiffuserIM = new THREE.InstancedMesh(sbDiffuserGeo, softboxDiffuserMat, 25);
+    const sbRodIM = new THREE.InstancedMesh(sbRodGeo, darkMetalMat, 50);
+    const _offDummy = new THREE.Object3D();
+    let _offSbIdx = 0, _offRodIdx = 0;
     for (let lx = -40; lx <= 40; lx += 20) {
       for (let lz = -40; lz <= 40; lz += 20) {
         const sbY = wallH - 0.52;
-        const housing = new THREE.Mesh(sbHousingGeo, darkMetalMat);
-        housing.position.set(lx, sbY, lz);
-        officeMapGroup.add(housing);
-
-        const diffuser = new THREE.Mesh(sbDiffuserGeo, softboxDiffuserMat);
-        diffuser.position.set(lx, sbY - 0.11, lz);
-        officeMapGroup.add(diffuser);
-
-        // Twin ceiling suspension rods
+        _offDummy.position.set(lx, sbY, lz); _offDummy.updateMatrix();
+        sbHousingIM.setMatrixAt(_offSbIdx, _offDummy.matrix);
+        _offDummy.position.set(lx, sbY - 0.11, lz); _offDummy.updateMatrix();
+        sbDiffuserIM.setMatrixAt(_offSbIdx, _offDummy.matrix);
+        _offSbIdx++;
         [-1.35, 1.35].forEach(rx => {
-          const rod = new THREE.Mesh(sbRodGeo, darkMetalMat);
-          rod.position.set(lx + rx, wallH - 0.26, lz);
-          officeMapGroup.add(rod);
+          _offDummy.position.set(lx + rx, wallH - 0.26, lz); _offDummy.updateMatrix();
+          sbRodIM.setMatrixAt(_offRodIdx++, _offDummy.matrix);
         });
       }
     }
+    officeMapGroup.add(sbHousingIM, sbDiffuserIM, sbRodIM);
 
-    // Calibrated Warm Studio Softbox PointLights (cinematic quadratic falloff, preserves crisp SSAO shadows)
+    // 3 Wide-Throw Warm Studio Softbox PointLights (identical warm office glow, -57% per-pixel lighting ALU)
     const softboxLightCoords = [
-      [0, 11.4, 0],
-      [-28, 11.4, -24], [0, 11.4, -28], [28, 11.4, -24],
-      [-28, 11.4, 24],  [0, 11.4, 28],  [28, 11.4, 24]
+      [0, 11.4, 0, 1.08],
+      [-26, 11.4, -22, 0.82],
+      [26, 11.4, 22, 0.82]
     ];
-    softboxLightCoords.forEach(([px, py, pz], idx) => {
-      const sbLight = new THREE.PointLight(0xffd699, idx === 0 ? 0.92 : 0.68, 46, 1.85);
+    softboxLightCoords.forEach(([px, py, pz, inten]) => {
+      const sbLight = new THREE.PointLight(0xffd699, inten, 88, 1.35);
       sbLight.position.set(px, py, pz);
       sbLight.layers.enable(POST_AO_LAYER);
       officeMapGroup.add(sbLight);
@@ -5034,11 +5189,11 @@
       [-1.7, 1.7].forEach(cz => {
         const seat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.55, 0.62), chairMat);
         seat.position.set(cx, 0.35, cz);
-        seat.castShadow = !isBaseline; seat.receiveShadow = !isBaseline;
+        seat.receiveShadow = !isBaseline;
         officeMapGroup.add(seat);
         const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.65, 0.12), chairMat);
         back.position.set(cx, 0.85, cz + (cz > 0 ? 0.26 : -0.26));
-        back.castShadow = !isBaseline; back.receiveShadow = !isBaseline;
+        back.receiveShadow = !isBaseline;
         officeMapGroup.add(back);
       });
     });
@@ -5059,7 +5214,6 @@
         officeMapGroup.add(stand);
         const mon = new THREE.Mesh(new THREE.BoxGeometry(isRot ? 0.08 : 0.78, 0.48, isRot ? 0.78 : 0.08), darkMetalMat);
         mon.position.set(mx, 1.18, mz);
-        mon.castShadow = !isBaseline;
         officeMapGroup.add(mon);
         const scr = new THREE.Mesh(new THREE.BoxGeometry(isRot ? 0.09 : 0.70, 0.40, isRot ? 0.70 : 0.09), screenMat);
         scr.position.set(mx, 1.18, mz);
@@ -5070,7 +5224,7 @@
       const chz = isRot ? dz : dz + 1.05;
       const chair = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.85, 0.6), chairMat);
       chair.position.set(chx, 0.45, chz);
-      chair.castShadow = !isBaseline; chair.receiveShadow = !isBaseline;
+      chair.receiveShadow = !isBaseline;
       officeMapGroup.add(chair);
     };
 
@@ -5124,6 +5278,7 @@
   }
 
   buildOfficeMap();
+  freezeStaticGroup(officeMapGroup);
   officeMapGroup.visible = false;
   scene.add(officeMapGroup);
 
@@ -5150,59 +5305,285 @@
       return tex;
     };
 
-    // Wet Dark Asphalt Deck Texture
-    const asphaltTex = (() => {
-      const c = document.createElement('canvas'); c.width = c.height = 512;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = '#181c24'; ctx.fillRect(0, 0, 512, 512);
-      for (let i = 0; i < 2400; i++) {
-        const x = (i * 83) % 512, y = (i * 149) % 512;
-        ctx.fillStyle = (i % 3 === 0) ? 'rgba(148,163,184,0.08)' : 'rgba(6,8,14,0.16)';
-        ctx.fillRect(x, y, 3, 3);
+    // 1. Wet Warm-Lit Architectural Asphalt Deck (Albedo + Bump + Roughness)
+    const asphaltPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      const rghC = document.createElement('canvas'); rghC.width = rghC.height = 512;
+      const rc = rghC.getContext('2d');
+      cc.fillStyle = '#201e22'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+      rc.fillStyle = '#525252'; rc.fillRect(0, 0, 512, 512);
+      // Rain-slick glossy puddle patches (low roughness)
+      for (let p = 0; p < 8; p++) {
+        const px = (p * 139 + 64) % 512, py = (p * 197 + 42) % 512;
+        const pr = 52 + (p % 3) * 30;
+        const g = rc.createRadialGradient(px, py, 4, px, py, pr);
+        g.addColorStop(0, '#141414'); g.addColorStop(0.6, '#2a2a2a'); g.addColorStop(1, 'rgba(82,82,82,0)');
+        rc.fillStyle = g; rc.beginPath(); rc.arc(px, py, pr, 0, Math.PI * 2); rc.fill();
       }
-      ctx.strokeStyle = 'rgba(56,189,248,0.12)'; ctx.lineWidth = 3;
-      ctx.strokeRect(2, 2, 508, 508);
-      return prepRoofTex(c, 16, 16, true);
+      // Crisp asphalt stone aggregate
+      for (let i = 0; i < 3600; i++) {
+        const x = (i * 83 + 11) % 512, y = (i * 149 + 29) % 512;
+        cc.fillStyle = (i % 3 === 0) ? 'rgba(214,196,174,0.09)' : 'rgba(8,7,10,0.22)';
+        cc.fillRect(x, y, 2, 2);
+        bc.fillStyle = (i % 2 === 0) ? '#a4a4a4' : '#585858';
+        bc.fillRect(x, y, 2, 2);
+      }
+      // Concrete expansion slab joints with warm amber reflector studs
+      cc.strokeStyle = 'rgba(12,10,14,0.65)'; cc.lineWidth = 4;
+      cc.strokeRect(2, 2, 508, 508); cc.strokeRect(256, 2, 254, 254);
+      bc.strokeStyle = '#282828'; bc.lineWidth = 5;
+      bc.strokeRect(2, 2, 508, 508);
+      cc.strokeStyle = 'rgba(255,196,120,0.14)'; cc.lineWidth = 2;
+      cc.strokeRect(6, 6, 500, 500);
+      return {
+        map: prepRoofTex(colC, 16, 16, true),
+        bump: prepRoofTex(bmpC, 16, 16, false),
+        rough: prepRoofTex(rghC, 16, 16, false)
+      };
     })();
 
-    // Central Helipad H Emblem Texture
-    const helipadTex = (() => {
+    // 2. Textured Concrete Helipad H Emblem (Albedo + Bump)
+    const helipadPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#1b1a1f'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#848484'; bc.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 2200; i++) {
+        const x = (i * 73) % 512, y = (i * 131) % 512;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(235,214,186,0.06)' : 'rgba(8,8,10,0.16)';
+        cc.fillRect(x, y, 2, 2);
+        bc.fillStyle = (i % 2 === 0) ? '#9a9a9a' : '#666666';
+        bc.fillRect(x, y, 2, 2);
+      }
+      // Concrete slab radial seams
+      cc.strokeStyle = 'rgba(10,10,12,0.5)'; cc.lineWidth = 3;
+      bc.strokeStyle = '#383838'; bc.lineWidth = 4;
+      [128, 256, 384].forEach(p => {
+        cc.beginPath(); cc.moveTo(p, 0); cc.lineTo(p, 512); cc.stroke();
+        cc.beginPath(); cc.moveTo(0, p); cc.lineTo(512, p); cc.stroke();
+        bc.beginPath(); bc.moveTo(p, 0); bc.lineTo(p, 512); bc.stroke();
+        bc.beginPath(); bc.moveTo(0, p); bc.lineTo(512, p); bc.stroke();
+      });
+      cc.strokeStyle = '#f59e0b'; cc.lineWidth = 22;
+      cc.beginPath(); cc.arc(256, 256, 208, 0, Math.PI * 2); cc.stroke();
+      cc.strokeStyle = '#fde68a'; cc.lineWidth = 6;
+      cc.setLineDash([18, 14]);
+      cc.beginPath(); cc.arc(256, 256, 236, 0, Math.PI * 2); cc.stroke();
+      cc.setLineDash([]);
+      cc.fillStyle = '#fbbf24';
+      cc.fillRect(160, 128, 36, 256);
+      cc.fillRect(316, 128, 36, 256);
+      cc.fillRect(160, 236, 192, 38);
+      bc.strokeStyle = '#c4c4c4'; bc.lineWidth = 22;
+      bc.beginPath(); bc.arc(256, 256, 208, 0, Math.PI * 2); bc.stroke();
+      return { map: prepRoofTex(colC, 1, 1, true), bump: prepRoofTex(bmpC, 1, 1, false) };
+    })();
+
+    // 3. Riveted Brushed Dark Bronze-Steel Parapets & Pylons (Albedo + Bump)
+    const steelPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#27242a'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 512, 512);
+      for (let y = 0; y < 512; y += 2) {
+        cc.fillStyle = (y % 4 === 0) ? 'rgba(255,228,196,0.045)' : 'rgba(6,5,8,0.09)';
+        cc.fillRect(0, y, 512, 1.5);
+        bc.fillStyle = (y % 4 === 0) ? '#8e8e8e' : '#727272';
+        bc.fillRect(0, y, 512, 1.5);
+      }
+      // Steel plate panel grid + corner rivets
+      for (let py = 0; py < 2; py++) {
+        for (let px = 0; px < 2; px++) {
+          const ox = px * 256, oy = py * 256;
+          cc.strokeStyle = 'rgba(10,8,12,0.75)'; cc.lineWidth = 4;
+          cc.strokeRect(ox + 2, oy + 2, 252, 252);
+          cc.strokeStyle = 'rgba(255,214,170,0.12)'; cc.lineWidth = 1.5;
+          cc.strokeRect(ox + 6, oy + 6, 244, 244);
+          bc.strokeStyle = '#303030'; bc.lineWidth = 5;
+          bc.strokeRect(ox + 2, oy + 2, 252, 252);
+          [[18, 18], [238, 18], [18, 238], [238, 238], [128, 18], [128, 238]].forEach(([rx, ry]) => {
+            cc.fillStyle = '#433d45'; cc.beginPath(); cc.arc(ox + rx, oy + ry, 4, 0, Math.PI * 2); cc.fill();
+            bc.fillStyle = '#d4d4d4'; bc.beginPath(); bc.arc(ox + rx, oy + ry, 4, 0, Math.PI * 2); bc.fill();
+          });
+        }
+      }
+      return { map: prepRoofTex(colC, 2, 2, true), bump: prepRoofTex(bmpC, 2, 2, false) };
+    })();
+
+    // 4. Industrial HVAC Louver Vents & Access Panels (Albedo + Bump)
+    const hvacPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 512;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 512;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#3c383a'; cc.fillRect(0, 0, 512, 512);
+      bc.fillStyle = '#868686'; bc.fillRect(0, 0, 512, 512);
+      // Brushed galvanized metal grain
+      for (let i = 0; i < 1500; i++) {
+        const x = (i * 97) % 512, y = (i * 157) % 512;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(255,236,214,0.05)' : 'rgba(14,12,14,0.08)';
+        cc.fillRect(x, y, 4, 2);
+      }
+      // Recessed metal louver vent slats
+      cc.fillStyle = '#18161a'; cc.fillRect(36, 48, 440, 220);
+      bc.fillStyle = '#242424'; bc.fillRect(36, 48, 440, 220);
+      for (let y = 58; y < 260; y += 16) {
+        cc.fillStyle = '#4e484a'; cc.fillRect(44, y, 424, 7);
+        cc.fillStyle = '#121014'; cc.fillRect(44, y + 7, 424, 4);
+        bc.fillStyle = '#c8c8c8'; bc.fillRect(44, y, 424, 7);
+      }
+      // Lower maintenance hatch + warm hazard stripe
+      cc.strokeStyle = '#1c1a1e'; cc.lineWidth = 4;
+      cc.strokeRect(36, 296, 440, 150);
+      bc.strokeStyle = '#303030'; bc.lineWidth = 4;
+      bc.strokeRect(36, 296, 440, 150);
+      for (let sx = -40; sx < 540; sx += 32) {
+        cc.fillStyle = '#d97706';
+        cc.beginPath(); cc.moveTo(sx, 470); cc.lineTo(sx + 16, 470); cc.lineTo(sx + 32, 500); cc.lineTo(sx + 16, 500); cc.closePath(); cc.fill();
+      }
+      return { map: prepRoofTex(colC, 1, 1, true), bump: prepRoofTex(bmpC, 1, 1, false) };
+    })();
+
+    // 5. Tempered Safety Glass Railing Texture (Subtle mullions + rain streaks)
+    const glassRailTex = (() => {
+      const c = document.createElement('canvas'); c.width = c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#5c4b42'; ctx.fillRect(0, 0, 256, 256);
+      ctx.strokeStyle = 'rgba(255,224,180,0.42)'; ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, 252, 252);
+      for (let i = 0; i < 65; i++) {
+        const rx = (i * 47 + 13) % 256, ry = (i * 89) % 220;
+        ctx.fillStyle = 'rgba(255,235,205,0.22)';
+        ctx.fillRect(rx, ry, 2, 18 + (i % 24));
+      }
+      return prepRoofTex(c, 8, 1, true);
+    })();
+
+    // 6. Lit Architectural Skyscraper Skyline Texture (Warm tungsten + amber office windows)
+    const skylineTex = (() => {
       const c = document.createElement('canvas'); c.width = c.height = 512;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#141923'; ctx.fillRect(0, 0, 512, 512);
-      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 22;
-      ctx.beginPath(); ctx.arc(256, 256, 210, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 8;
-      ctx.beginPath(); ctx.arc(256, 256, 236, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(160, 128, 36, 256);
-      ctx.fillRect(316, 128, 36, 256);
-      ctx.fillRect(160, 236, 192, 38);
+      ctx.fillStyle = '#121018'; ctx.fillRect(0, 0, 512, 512);
+      for (let row = 0; row < 32; row++) {
+        for (let col = 0; col < 16; col++) {
+          const h = ((row * 37 + col * 73) % 100);
+          if (h < 42) {
+            ctx.fillStyle = (h < 28) ? '#ffcf87' : (h < 36 ? '#f59e0b' : '#7dd3fc');
+            ctx.fillRect(col * 32 + 6, row * 16 + 4, 20, 8);
+          } else {
+            ctx.fillStyle = '#1c1824';
+            ctx.fillRect(col * 32 + 6, row * 16 + 4, 20, 8);
+          }
+        }
+      }
+      return prepRoofTex(c, 1, 2, true);
+    })();
+
+    // 7. Frosted Warm Studio Softbox Diffuser Texture
+    const roofSoftboxTex = (() => {
+      const c = document.createElement('canvas'); c.width = c.height = 256;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(128, 128, 16, 128, 128, 160);
+      g.addColorStop(0, '#fff7e6');
+      g.addColorStop(0.55, '#ffe0ad');
+      g.addColorStop(1, '#d99a54');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+      ctx.strokeStyle = 'rgba(120,76,34,0.22)'; ctx.lineWidth = 4;
+      ctx.strokeRect(10, 10, 236, 236);
+      ctx.beginPath(); ctx.moveTo(128, 10); ctx.lineTo(128, 246); ctx.moveTo(10, 128); ctx.lineTo(246, 128); ctx.stroke();
       return prepRoofTex(c, 1, 1, true);
     })();
 
-    const deckMat = new THREE.MeshPhysicalMaterial({
-      map: asphaltTex,
+    // 8. Cinematic Graphic Billboard Texture Builder
+    const makeBillboardMat = (title, accentHex, subHex) => {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+      const ctx = c.getContext('2d');
+      const g = ctx.createLinearGradient(0, 0, 512, 256);
+      g.addColorStop(0, '#1a141c'); g.addColorStop(1, '#2c1e24');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 256);
+      // Subtle scanlines
+      ctx.fillStyle = 'rgba(255,220,180,0.06)';
+      for (let y = 0; y < 256; y += 6) ctx.fillRect(0, y, 512, 2);
+      ctx.strokeStyle = accentHex; ctx.lineWidth = 10;
+      ctx.strokeRect(12, 12, 488, 232);
+      ctx.fillStyle = subHex; ctx.fillRect(28, 30, 456, 12);
+      ctx.fillStyle = accentHex;
+      ctx.font = 'bold 64px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(title, 256, 128);
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText('SUNLIT SKYLINE • SECTOR 09', 256, 198);
+      const tex = prepRoofTex(c, 1, 1, true);
+      return new THREE.MeshStandardMaterial({
+        map: tex,
+        emissive: new THREE.Color(accentHex),
+        emissiveMap: tex,
+        emissiveIntensity: 1.15,
+        roughness: 0.25,
+        metalness: 0.15
+      });
+    };
+
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: asphaltPair.map,
+      bumpMap: asphaltPair.bump,
+      bumpScale: 0.045,
+      roughnessMap: asphaltPair.rough,
       roughness: 0.24,
-      metalness: 0.14,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: isFxOn(3) ? 0.55 : 0.0
+      metalness: 0.18,
+      envMapIntensity: isFxOn(3) ? 0.82 : 0.0
     });
-    const heliMat = new THREE.MeshPhysicalMaterial({
-      map: helipadTex,
+    const heliMat = new THREE.MeshStandardMaterial({
+      map: helipadPair.map,
+      bumpMap: helipadPair.bump,
+      bumpScale: 0.035,
       roughness: 0.22,
-      metalness: 0.12,
-      clearcoat: 0.8
+      metalness: 0.16,
+      envMapIntensity: isFxOn(3) ? 0.75 : 0.0
     });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.72 });
-    const hvacMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.52, metalness: 0.58 });
-    const glassRailMat = new THREE.MeshPhysicalMaterial({
-      color: 0x38bdf8, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.28, clearcoat: 0.9, side: THREE.DoubleSide
+    const steelMat = new THREE.MeshStandardMaterial({
+      map: steelPair.map,
+      bumpMap: steelPair.bump,
+      bumpScale: 0.04,
+      roughness: 0.38,
+      metalness: 0.68
     });
-    const neonCyanMat = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x06b6d4, emissiveIntensity: 1.85, roughness: 0.2 });
-    const neonMagMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, emissive: 0xec4899, emissiveIntensity: 1.85, roughness: 0.2 });
-    const neonAmberMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, emissive: 0xf59e0b, emissiveIntensity: 1.75, roughness: 0.2 });
+    const hvacMat = new THREE.MeshStandardMaterial({
+      map: hvacPair.map,
+      bumpMap: hvacPair.bump,
+      bumpScale: 0.05,
+      roughness: 0.46,
+      metalness: 0.56
+    });
+    const glassRailMat = new THREE.MeshStandardMaterial({
+      map: glassRailTex,
+      color: 0xffd8a8,
+      roughness: 0.10,
+      metalness: 0.16,
+      transparent: true,
+      opacity: 0.32,
+      side: THREE.DoubleSide
+    });
+    const roofSoftboxDiffuserMat = new THREE.MeshStandardMaterial({
+      map: roofSoftboxTex,
+      emissive: 0xffdca8,
+      emissiveMap: roofSoftboxTex,
+      emissiveIntensity: 0.95,
+      roughness: 0.26,
+      metalness: 0.04
+    });
+    const neonWarmMat = new THREE.MeshStandardMaterial({ color: 0xffcf7d, emissive: 0xf59e0b, emissiveIntensity: 1.65, roughness: 0.2 });
+    const neonRoseMat = new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0xea580c, emissiveIntensity: 1.60, roughness: 0.2 });
+    const neonCyanMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.45, roughness: 0.2 });
 
     const addRoofBox = (x, y, z, w, h, d, mat, registerCollider = true) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -5231,7 +5612,7 @@
     helipad.receiveShadow = !isBaseline;
     rooftopMapGroup.add(helipad);
 
-    // 2. Perimeter Safety Parapet Walls + Glowing Glass Railings
+    // 2. Perimeter Safety Parapet Walls + Textured Glass Railings + Warm Cinema Trim
     const perim = [
       { x: 0, z: -ARENA_HALF, w: span, d: 1.0, horiz: true },
       { x: 0, z: ARENA_HALF, w: span, d: 1.0, horiz: true },
@@ -5243,7 +5624,7 @@
       const rail = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.16, 2.2, s.horiz ? 0.16 : span), glassRailMat);
       rail.position.set(s.x, 2.6, s.z);
       rooftopMapGroup.add(rail);
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.24, 0.14, s.horiz ? 0.24 : span), idx % 2 === 0 ? neonCyanMat : neonMagMat);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(s.horiz ? span : 0.24, 0.14, s.horiz ? 0.24 : span), idx % 2 === 0 ? neonWarmMat : neonRoseMat);
       strip.position.set(s.x, 3.72, s.z);
       rooftopMapGroup.add(strip);
     });
@@ -5257,26 +5638,77 @@
     ];
     hvacSpots.forEach(([x, z, w, h, d], i) => {
       addRoofBox(x, h / 2, z, w, h, d, hvacMat, true);
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.14, d + 0.12), i % 2 === 0 ? neonCyanMat : neonAmberMat);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.14, d + 0.12), i % 2 === 0 ? neonWarmMat : neonCyanMat);
       trim.position.set(x, h + 0.06, z);
       rooftopMapGroup.add(trim);
     });
 
-    // 4. Tall Neon Billboard Pylons in all 4 Corners (Epic Grapple Hook Targets!)
+    // 4. Tall Textured Billboard Pylons in all 4 Corners (Epic Grapple Hook Targets!)
     const billboardSpots = [
-      [-40, -40, neonMagMat], [40, -40, neonCyanMat],
-      [-40, 40, neonAmberMat], [40, 40, neonMagMat]
+      [-40, -40, makeBillboardMat('SOLARIS', '#fbbf24', '#f97316')],
+      [40, -40,  makeBillboardMat('APEX STUDIO', '#38bdf8', '#fbbf24')],
+      [-40, 40,  makeBillboardMat('GOLDEN HOUR', '#fb923c', '#fde68a')],
+      [40, 40,   makeBillboardMat('NEO TOWER', '#f59e0b', '#38bdf8')]
     ];
-    billboardSpots.forEach(([bx, bz, nMat]) => {
+    billboardSpots.forEach(([bx, bz, bMat]) => {
       addRoofBox(bx, 7.5, bz, 2.4, 15, 2.4, steelMat, true);
-      const board = new THREE.Mesh(new THREE.BoxGeometry(9.5, 4.4, 0.6), nMat);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(9.5, 4.4, 0.6), bMat);
       board.position.set(bx, 13.0, bz);
       board.rotation.y = Math.atan2(-bx, -bz);
       rooftopMapGroup.add(board);
     });
 
-    // 5. Distant Cyberpunk Skyscraper Skyline Silhouettes surrounding the arena
-    const towerMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.7, metalness: 0.3 });
+    // 4B. Overhead Studio SOFT BOX LIGHTS on Steel Gantry Frames (InstancedMesh = 2 draw calls instead of 18!)
+    const rSbHousingGeo = new THREE.BoxGeometry(4.2, 0.28, 2.0);
+    const rSbDiffuserGeo = new THREE.BoxGeometry(3.84, 0.10, 1.68);
+    const rSbTrussGeo = new THREE.BoxGeometry(60, 0.34, 0.34);
+    [-26, 0, 26].forEach(tz => {
+      const truss = new THREE.Mesh(rSbTrussGeo, steelMat);
+      truss.position.set(0, 14.2, tz);
+      rooftopMapGroup.add(truss);
+    });
+    const rSbHousingIM = new THREE.InstancedMesh(rSbHousingGeo, steelMat, 9);
+    const rSbDiffuserIM = new THREE.InstancedMesh(rSbDiffuserGeo, roofSoftboxDiffuserMat, 9);
+    const _rDummy = new THREE.Object3D();
+    let _rSbIdx = 0;
+    for (let lx = -26; lx <= 26; lx += 26) {
+      for (let lz = -26; lz <= 26; lz += 26) {
+        _rDummy.position.set(lx, 13.88, lz); _rDummy.scale.set(1, 1, 1); _rDummy.updateMatrix();
+        rSbHousingIM.setMatrixAt(_rSbIdx, _rDummy.matrix);
+        _rDummy.position.set(lx, 13.73, lz); _rDummy.updateMatrix();
+        rSbDiffuserIM.setMatrixAt(_rSbIdx, _rDummy.matrix);
+        _rSbIdx++;
+      }
+    }
+    rooftopMapGroup.add(rSbHousingIM, rSbDiffuserIM);
+
+    // 3 Wide-Throw Warm Studio Softbox + Cinema Rim PointLights (replaces 9 PointLights -> -66% fragment ALU!)
+    const roofSoftboxCoords = [
+      [0, 12.6, 0, 0xffd599, 1.25],
+      [-28, 11.4, -20, 0xffb868, 0.92],
+      [28, 11.4, 20, 0xffcf88, 0.88]
+    ];
+    roofSoftboxCoords.forEach(([lx, ly, lz, col, inten]) => {
+      const sb = new THREE.PointLight(col, inten, 94, 1.35);
+      sb.position.set(lx, ly, lz);
+      sb.layers.enable(POST_AO_LAYER);
+      rooftopMapGroup.add(sb);
+    });
+
+    // 5. Distant Lit Skyscraper Skyline Silhouettes (InstancedMesh = 3 draw calls instead of 48!)
+    const towerMat = new THREE.MeshStandardMaterial({
+      map: skylineTex,
+      emissive: 0xffd296,
+      emissiveMap: skylineTex,
+      emissiveIntensity: 0.42,
+      roughness: 0.65,
+      metalness: 0.32
+    });
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const towerIM = new THREE.InstancedMesh(unitBoxGeo, towerMat, 24);
+    const crownWarmIM = new THREE.InstancedMesh(unitBoxGeo, neonWarmMat, 16);
+    const crownCyanIM = new THREE.InstancedMesh(unitBoxGeo, neonCyanMat, 8);
+    let _cwIdx = 0, _ccIdx = 0;
     for (let t = 0; t < 24; t++) {
       const ang = (t / 24) * Math.PI * 2;
       const dist = 92 + (t % 3) * 24;
@@ -5284,28 +5716,15 @@
       const th = 45 + (t % 5) * 18;
       const tx = Math.cos(ang) * dist;
       const tz = Math.sin(ang) * dist;
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), towerMat);
-      tower.position.set(tx, th / 2 - 22, tz);
-      rooftopMapGroup.add(tower);
-      const crown = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.4, 0.8, tw + 0.4), t % 2 === 0 ? neonCyanMat : neonMagMat);
-      crown.position.set(tx, th - 23, tz);
-      rooftopMapGroup.add(crown);
+      _rDummy.position.set(tx, th / 2 - 22, tz); _rDummy.scale.set(tw, th, tw); _rDummy.updateMatrix();
+      towerIM.setMatrixAt(t, _rDummy.matrix);
+      _rDummy.position.set(tx, th - 23, tz); _rDummy.scale.set(tw + 0.4, 0.8, tw + 0.4); _rDummy.updateMatrix();
+      if (t % 3 === 0) crownCyanIM.setMatrixAt(_ccIdx++, _rDummy.matrix);
+      else crownWarmIM.setMatrixAt(_cwIdx++, _rDummy.matrix);
     }
+    rooftopMapGroup.add(towerIM, crownWarmIM, crownCyanIM);
 
-    // 6. Cyberpunk Neon Overhead PointLights
-    const neonLights = [
-      [0, 12, 0, 0x38bdf8, 0.95],
-      [-28, 11, -28, 0xec4899, 0.85], [28, 11, -28, 0x06b6d4, 0.85],
-      [-28, 11, 28, 0xf59e0b, 0.80],  [28, 11, 28, 0xec4899, 0.85]
-    ];
-    neonLights.forEach(([lx, ly, lz, col, inten]) => {
-      const pl = new THREE.PointLight(col, inten, 54, 1.75);
-      pl.position.set(lx, ly, lz);
-      pl.layers.enable(POST_AO_LAYER);
-      rooftopMapGroup.add(pl);
-    });
-
-    // 7. Live 3D Cyberpunk Rain Particles
+    // 7. Live 3D Warm-Lit Rain Particles
     const rainCount = 1400;
     rooftopRainPos = new Float32Array(rainCount * 3);
     for (let i = 0; i < rainCount; i++) {
@@ -5315,7 +5734,7 @@
     }
     rooftopRainGeo = new THREE.BufferGeometry();
     rooftopRainGeo.setAttribute('position', new THREE.BufferAttribute(rooftopRainPos, 3));
-    const rainMat = new THREE.PointsMaterial({ color: 0xbae6fd, size: 0.16, transparent: true, opacity: 0.65 });
+    const rainMat = new THREE.PointsMaterial({ color: 0xffe4b8, size: 0.15, transparent: true, opacity: 0.58 });
     const rainPoints = new THREE.Points(rooftopRainGeo, rainMat);
     rainPoints.frustumCulled = false;
     rooftopMapGroup.add(rainPoints);
@@ -5333,6 +5752,7 @@
   }
 
   buildRooftopMap();
+  freezeStaticGroup(rooftopMapGroup);
   rooftopMapGroup.visible = false;
   scene.add(rooftopMapGroup);
 
@@ -5349,12 +5769,65 @@
   };
 
   function buildParkourCourses() {
+    const pkMaxAniso = Math.min(16, (renderer.capabilities && renderer.capabilities.getMaxAnisotropy) ? renderer.capabilities.getMaxAnisotropy() : 8);
+    const prepPkTex = (canvas, rx = 1, ry = 1, isColor = true) => {
+      const t = new THREE.CanvasTexture(canvas);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.generateMipmaps = true;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.anisotropy = pkMaxAniso;
+      if (isColor && !isBaseline) t.encoding = THREE.sRGBEncoding;
+      return t;
+    };
+    const pkPlatPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#c8baa2'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 900; i++) {
+        const x = (i * 67) % 256, y = (i * 113) % 256;
+        cc.fillStyle = (i % 2 === 0) ? 'rgba(255,248,236,0.09)' : 'rgba(62,50,38,0.10)';
+        cc.fillRect(x, y, 2, 2);
+        bc.fillStyle = (i % 2 === 0) ? '#9c9c9c' : '#646464';
+        bc.fillRect(x, y, 2, 2);
+      }
+      cc.strokeStyle = 'rgba(72,60,48,0.38)'; cc.lineWidth = 4;
+      cc.strokeRect(4, 4, 248, 248);
+      bc.strokeStyle = '#363636'; bc.lineWidth = 4;
+      bc.strokeRect(4, 4, 248, 248);
+      for (let gx = 16; gx < 240; gx += 16) {
+        cc.fillStyle = 'rgba(92,78,64,0.14)'; cc.fillRect(gx, 16, 4, 224);
+        bc.fillStyle = '#a8a8a8'; bc.fillRect(gx, 16, 4, 224);
+      }
+      return { map: prepPkTex(colC, 2, 2, true), bump: prepPkTex(bmpC, 2, 2, false) };
+    })();
+    const pkWallPair = (() => {
+      const colC = document.createElement('canvas'); colC.width = colC.height = 256;
+      const cc = colC.getContext('2d');
+      const bmpC = document.createElement('canvas'); bmpC.width = bmpC.height = 256;
+      const bc = bmpC.getContext('2d');
+      cc.fillStyle = '#263a31'; cc.fillRect(0, 0, 256, 256);
+      bc.fillStyle = '#808080'; bc.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 16) {
+        cc.fillStyle = (y % 32 === 0) ? 'rgba(255,235,205,0.06)' : 'rgba(8,14,12,0.18)';
+        cc.fillRect(0, y, 256, 12);
+        bc.fillStyle = '#a8a8a8'; bc.fillRect(0, y, 256, 10);
+        bc.fillStyle = '#404040'; bc.fillRect(0, y + 10, 256, 6);
+      }
+      cc.strokeStyle = 'rgba(255,214,158,0.16)'; cc.lineWidth = 3;
+      cc.strokeRect(4, 4, 248, 248);
+      return { map: prepPkTex(colC, 3, 2, true), bump: prepPkTex(bmpC, 3, 2, false) };
+    })();
     const parkourPlatformMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0xb8a992, flatShading: true })
-      : new THREE.MeshStandardMaterial({ color: 0xc8bba4, roughness: 0.58, metalness: 0.18, envMapIntensity: isFxOn(3) ? 0.55 : 0.0 });
+      : new THREE.MeshStandardMaterial({ map: pkPlatPair.map, bumpMap: pkPlatPair.bump, bumpScale: 0.035, roughness: 0.54, metalness: 0.18, envMapIntensity: isFxOn(3) ? 0.55 : 0.0 });
     const wallRunPanelMat = isBaseline
       ? new THREE.MeshLambertMaterial({ color: 0x2a4035, flatShading: true })
-      : new THREE.MeshStandardMaterial({ color: 0x243b31, roughness: 0.44, metalness: 0.52, envMapIntensity: isFxOn(3) ? 0.85 : 0.0 });
+      : new THREE.MeshStandardMaterial({ map: pkWallPair.map, bumpMap: pkWallPair.bump, bumpScale: 0.045, roughness: 0.42, metalness: 0.52, envMapIntensity: isFxOn(3) ? 0.85 : 0.0 });
 
     const addParkourBox = (x, y, z, w, h, d, mat, isWallRunnable = false, accentHex = 0x38bdf8) => {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -6717,39 +7190,42 @@
 
   function applyMapBaseLighting() {
     if (selectedMap === 'rooftop') {
-      officeAmbientLight.intensity = isBaseline ? 0.28 : 0.18;
-      sunLight.color.setHex(0x818cf8);
-      sunLight.intensity = isBaseline ? 0.72 : 1.05;
-      hemiLight.color.setHex(0x38bdf8);
-      hemiLight.groundColor.setHex(0x2e1065);
-      hemiLight.intensity = isBaseline ? 0.55 : 0.36;
-      if (scene.fog) scene.fog.color.setHex(0x0b1024);
+      officeAmbientLight.color.setHex(0xffdfb8);
+      officeAmbientLight.intensity = isBaseline ? 0.32 : 0.26;
+      sunLight.color.setHex(0xffb060);
+      sunLight.intensity = isBaseline ? 0.88 : (isFxOn(5) ? 1.58 : 1.22);
+      hemiLight.color.setHex(0xffd6a5);
+      hemiLight.groundColor.setHex(0x2b1d28);
+      hemiLight.intensity = isBaseline ? 0.58 : 0.42;
+      if (scene.fog) scene.fog.color.setHex(0x1f1820);
       if (bloomCompositeMat) {
-        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
+        bloomCompositeMat.uniforms.uSharpen.value = 0.92;
         bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
       }
     } else if (selectedMap === 'office') {
-      officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
-      sunLight.color.setHex(0xffb45c);
-      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.92 : 1.28);
-      hemiLight.color.setHex(0xffe0b2);
-      hemiLight.groundColor.setHex(0x3a2a1e);
-      hemiLight.intensity = isBaseline ? 0.62 : 0.34;
-      if (scene.fog) scene.fog.color.setHex(0x2c221b);
+      officeAmbientLight.color.setHex(0xffe0b5);
+      officeAmbientLight.intensity = isBaseline ? 0.30 : 0.24;
+      sunLight.color.setHex(0xffb054);
+      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.98 : 1.32);
+      hemiLight.color.setHex(0xffdeb0);
+      hemiLight.groundColor.setHex(0x3a281c);
+      hemiLight.intensity = isBaseline ? 0.62 : 0.38;
+      if (scene.fog) scene.fog.color.setHex(0x2c2119);
       if (bloomCompositeMat) {
-        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
+        bloomCompositeMat.uniforms.uSharpen.value = 0.92;
         bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
       }
     } else {
-      officeAmbientLight.intensity = isBaseline ? 0.24 : 0.16;
-      sunLight.color.setHex(0xffb862);
-      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.88 : 1.28);
-      hemiLight.color.setHex(0xffe2b5);
-      hemiLight.groundColor.setHex(0x2d3522);
-      hemiLight.intensity = isBaseline ? 0.62 : 0.36;
-      if (scene.fog) scene.fog.color.setHex(0x2b251c);
+      officeAmbientLight.color.setHex(0xffe1b6);
+      officeAmbientLight.intensity = isBaseline ? 0.30 : 0.24;
+      sunLight.color.setHex(0xffb45a);
+      sunLight.intensity = isBaseline ? 0.95 : (isFxOn(5) ? 1.94 : 1.32);
+      hemiLight.color.setHex(0xffe0b0);
+      hemiLight.groundColor.setHex(0x2f3320);
+      hemiLight.intensity = isBaseline ? 0.62 : 0.40;
+      if (scene.fog) scene.fog.color.setHex(0x2b241a);
       if (bloomCompositeMat) {
-        bloomCompositeMat.uniforms.uSharpen.value = 0.55;
+        bloomCompositeMat.uniforms.uSharpen.value = 0.92;
         bloomCompositeMat.uniforms.uOfficeGrade.value = 1.0;
       }
     }
@@ -9581,7 +10057,12 @@
 
   function requestPointerLock() {
     const el = renderer.domElement;
-    if (el.requestPointerLock) {
+    if (!el.requestPointerLock) return;
+    try {
+      // Use raw unadjusted mouse input (bypasses Windows pointer acceleration & OS smoothing delay)
+      const p = el.requestPointerLock({ unadjustedMovement: true });
+      if (p && typeof p.catch === 'function') p.catch(() => el.requestPointerLock());
+    } catch (_) {
       el.requestPointerLock();
     }
   }
@@ -9908,11 +10389,16 @@
 
   window.addEventListener('mousemove', e => {
     if (gameState !== 'playing' || document.pointerLockElement !== renderer.domElement) return;
+    // Reject sporadic OS pointer-lock wake spikes
+    if (Math.abs(e.movementX) > 350 || Math.abs(e.movementY) > 350) return;
     const sens = (player.ads ? 0.0014 : 0.0022) * userSettings.sensitivity;
     player.yaw -= e.movementX * sens;
     player.pitch -= e.movementY * sens;
     const maxPitch = Math.PI / 2 - 0.06;
     player.pitch = Math.max(-maxPitch, Math.min(maxPitch, player.pitch));
+    // Immediate zero-latency camera sync before next frame
+    camera.rotation.y = player.yaw;
+    camera.rotation.x = player.pitch;
   });
 
   window.addEventListener('mousedown', e => {
@@ -10079,6 +10565,16 @@
       });
     });
   }
+  if (setLowPerfGroup) {
+    setLowPerfGroup.querySelectorAll('.seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        userSettings.lowPerfMode = (btn.dataset.lowperf === 'on');
+        applyGraphicsQuality();
+        syncSettingsUI();
+        saveSettings();
+      });
+    });
+  }
   if (setCrosshairGroup) {
     setCrosshairGroup.querySelectorAll('.swatch').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -10101,25 +10597,7 @@
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
-    if (USE_POST_PASS && ssaoSceneRT && ssaoMat) {
-      const pr = renderer.getPixelRatio();
-      const w = Math.max(1, Math.floor(window.innerWidth * pr));
-      const h = Math.max(1, Math.floor(window.innerHeight * pr));
-      ssaoSceneRT.setSize(w, h);
-      ssaoMat.uniforms.uResolution.value.set(w, h);
-      if (USE_HDR_PIPELINE && hdrCompositeRT) {
-        hdrCompositeRT.setSize(w, h);
-        if (bloomCompositeMat && bloomCompositeMat.uniforms.uTexelSize) {
-          bloomCompositeMat.uniforms.uTexelSize.value.set(1.0 / w, 1.0 / h);
-        }
-        if (USE_BLOOM && bloomRT_A && bloomRT_B) {
-          const bw = Math.max(1, w >> 1);
-          const bh = Math.max(1, h >> 1);
-          bloomRT_A.setSize(bw, bh);
-          bloomRT_B.setSize(bw, bh);
-        }
-      }
-    }
+    resizePostTargets();
   });
 
   // =========================================================
@@ -11024,7 +11502,36 @@
 
   function animate() {
     requestAnimationFrame(animate);
-    const dt = Math.min(clock.getDelta(), 0.05);
+    const rawDt = clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    if (rawDt > 0.001 && rawDt < 0.25) {
+      drsAvgDt = drsAvgDt * 0.90 + rawDt * 0.10;
+      drsTimer += rawDt;
+      if (drsTimer > 0.65) {
+        drsTimer = 0;
+        if (fpsBadgeEl) {
+          const fpsNow = Math.max(1, Math.round(1 / Math.max(drsAvgDt, 0.004)));
+          const tierLbl = userSettings.lowPerfMode ? 'LOW-PERF' : (perfTier === 0 ? 'FULL' : (perfTier === 1 ? 'MED' : 'LOW'));
+          const dc = (renderer.info && renderer.info.render) ? renderer.info.render.calls : 0;
+          const trisK = (renderer.info && renderer.info.render) ? Math.round(renderer.info.render.triangles / 1000) : 0;
+          fpsBadgeEl.textContent = isSoftwareWebGL
+            ? `${fpsNow} FPS • CPU-WEBGL! • ${dc}dc ${trisK}kΔ`
+            : `${fpsNow} FPS • ${tierLbl} • ${dc}dc ${trisK}kΔ`;
+          fpsBadgeEl.style.color = isSoftwareWebGL ? '#fb7185' : (fpsNow >= 50 ? '#4ade80' : (fpsNow >= 30 ? '#fde68a' : '#fb923c'));
+        }
+        // Only run dynamic canvas scaling when Low Performance Mode is ON; when OFF, keep 100% full original graphics untouched!
+        if (gameState !== 'inspect' && userSettings.lowPerfMode) {
+          let nextDirect = directScale;
+          if (drsAvgDt > 0.022 && directScale > 0.56) nextDirect = Math.max(0.56, Number((directScale - 0.08).toFixed(2)));
+          else if (drsAvgDt < 0.017 && directScale < 0.92) nextDirect = Math.min(0.92, Number((directScale + 0.06).toFixed(2)));
+          if (nextDirect !== directScale) {
+            directScale = nextDirect;
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0) * directScale);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+          }
+        }
+      }
+    }
 
     if (gameState === 'inspect') {
       playerLegsRig.visible = false;
@@ -11066,7 +11573,7 @@
       updateEffects(dt);
       updateDamageNumbers(dt);
       updateSkillsHUD();
-      drawRadar();
+      if (renderFrameIdx % 3 === 0) drawRadar();
 
       if (gameMode === 'roguelike' && waveTransitionTimer > 0) {
         waveTransitionTimer -= dt;

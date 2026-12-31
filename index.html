@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SUNLIT GREENHOUSE — Roguelike Web FPS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,500;0,600;0,700;1,700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -22,14 +25,17 @@
   <div id="hud" class="hidden">
     <!-- Top Left: Radar Minimap & Practice Telemetry -->
     <div id="radar-wrap">
-      <canvas id="radar" width="150" height="150"></canvas>
+      <div class="radar-frame">
+        <canvas id="radar" width="150" height="150"></canvas>
+        <div class="radar-sweep"></div>
+      </div>
       <div class="radar-label">GREENHOUSE RADAR</div>
       <div id="practice-hud" class="hidden">
         <div class="prac-title">PRACTICE TELEMETRY</div>
-        <div class="prac-row"><span>DPS:</span> <strong id="prac-dps">0</strong></div>
-        <div class="prac-row"><span>LAST HIT:</span> <strong id="prac-hit">0</strong></div>
-        <div class="prac-row"><span>PARKOUR:</span> <strong id="prac-time">0.00s</strong></div>
-        <div class="prac-row"><span>BEST RUN:</span> <strong id="prac-best">--</strong></div>
+        <div class="prac-row"><span>DPS</span> <strong id="prac-dps">0</strong></div>
+        <div class="prac-row"><span>LAST HIT</span> <strong id="prac-hit">0</strong></div>
+        <div class="prac-row"><span>PARKOUR</span> <strong id="prac-time">0.00s</strong></div>
+        <div class="prac-row"><span>BEST RUN</span> <strong id="prac-best">--</strong></div>
         <div class="prac-hint">[T] Reset Target • Lewati Ring 1 untuk Mulai</div>
       </div>
     </div>
@@ -68,9 +74,12 @@
       </div>
     </div>
 
-    <!-- Top Right: Audio Status, Style Rank Meter & Kill Feed -->
+    <!-- Top Right: Performance, Audio, Style Rank Meter & Kill Feed -->
     <div id="top-right">
-      <div id="audio-badge">[M] SFX: ON</div>
+      <div class="telemetry-row">
+        <div id="fps-badge">-- FPS</div>
+        <div id="audio-badge">[M] SFX: ON</div>
+      </div>
       <div id="style-rank-wrap" class="rank-D">
         <div class="style-rank-top">
           <span id="style-rank-letter">D</span>
@@ -143,11 +152,11 @@
       <div id="active-upgrades"></div>
       <div id="health-panel">
         <div class="panel-row">
-          <span class="panel-label">HP</span>
+          <span class="panel-label">VITALITY // HP</span>
           <span id="hp-text" class="panel-big">100 / 100</span>
         </div>
         <div class="bar-track">
-          <div id="hp-bar" class="bar-fill"></div>
+          <div id="hp-bar" class="bar-fill hp-high"></div>
         </div>
       </div>
     </div>
@@ -180,94 +189,264 @@
     </div>
   </div>
 
-  <!-- Start / Menu Overlay -->
-  <div id="menu-overlay" class="overlay">
-    <div class="card menu-card">
-      <div class="badge">3D MOVEMENT ROGUELIKE FPS</div>
-      <h1>SUNLIT GREENHOUSE</h1>
-      <p class="subtitle">Pilih Class, Map & Challenge, rangkai Style Rank hingga S+, tangkis peluru musuh, dan kuasai arena!</p>
+  <!-- =========================================================
+       MAIN MENU — CINEMATIC GAME LOBBY & HERO BANNER
+       ========================================================= -->
+  <div id="menu-overlay" class="overlay menu-overlay">
+    <div class="menu-ambient-glow" aria-hidden="true"></div>
 
-      <div class="menu-meta-row">
-        <div class="best-score-box">HIGH SCORE: <span id="menu-best">0</span></div>
-        <div class="best-score-box seeds-box">🌱 SUN SEEDS: <span id="menu-seeds">0</span></div>
-      </div>
+    <div class="menu-shell">
+      <!-- TOP HERO KEY-ART BANNER -->
+      <header class="hero-banner">
+        <img class="hero-banner-art" src="assets/ui/menu-banner.jpg" alt="Sunlit Greenhouse Conservatory Key Art" />
+        <div class="hero-banner-scrim" aria-hidden="true"></div>
+        <div class="hero-banner-sunbeam" aria-hidden="true"></div>
+        <div class="hero-banner-grid" aria-hidden="true"></div>
+        <span class="corner-mark tl" aria-hidden="true"></span>
+        <span class="corner-mark tr" aria-hidden="true"></span>
+        <span class="corner-mark bl" aria-hidden="true"></span>
+        <span class="corner-mark br" aria-hidden="true"></span>
 
-      <!-- Class Selection -->
-      <div class="class-selector" id="class-selector">
-        <button type="button" class="class-card active" data-class="soldier">
-          <div class="class-head">
-            <span class="class-title">🔫 SOLDIER</span>
-            <span class="class-tag">RANGED</span>
+        <div class="hero-banner-content">
+          <div class="hero-brand">
+            <div class="hero-crest" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <polygon points="32,4 58,19 58,45 32,60 6,45 6,19" stroke="#facc15" stroke-width="2" fill="rgba(10,24,18,0.68)"/>
+                <polygon points="32,11 51,22 51,42 32,53 13,42 13,22" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.2" fill="none"/>
+                <circle cx="32" cy="32" r="9" stroke="#fde047" stroke-width="2"/>
+                <circle cx="32" cy="32" r="3" fill="#4ade80"/>
+                <path d="M32 14V21M32 43V50M14 32H21M43 32H50" stroke="#fde047" stroke-width="1.8" stroke-linecap="square"/>
+              </svg>
+            </div>
+            <div class="hero-title-group">
+              <div class="hero-eyebrow">
+                <span class="live-dot"></span>
+                <span>3D MOVEMENT ROGUELIKE FPS</span>
+                <span class="eyebrow-sep">//</span>
+                <span>CONSERVATORY PROTOCOL</span>
+              </div>
+              <h1 class="hero-title">
+                <span class="title-top">SUNLIT</span>
+                <span class="title-main">GREENHOUSE</span>
+              </h1>
+              <p class="hero-tagline">Wall-run, B-hop, tangkis peluru, dan rangkai Style Rank hingga <strong>S+</strong> di arena rumah kaca bermandikan cahaya matahari.</p>
+            </div>
           </div>
-          <div class="class-skills">[E] Air Dash • [Q] Bullet Time • [F] Parry</div>
-          <div class="class-pros">+ 100 HP, 4 Senjata (Rifle/SG/Rail/GL)</div>
-          <div class="class-cons">− Speed standar & perlu reload</div>
-        </button>
-        <button type="button" class="class-card" data-class="samurai">
-          <div class="class-head">
-            <span class="class-title">⚔ SAMURAI</span>
-            <span class="class-tag samurai-tag">KATANA</span>
+
+          <div class="hero-meta-dock">
+            <div class="meta-plaque">
+              <span class="meta-plaque-label">HIGH SCORE</span>
+              <strong id="menu-best" class="meta-plaque-val">0</strong>
+            </div>
+            <div class="meta-plaque seeds-plaque">
+              <span class="meta-plaque-label">🌱 SUN SEEDS</span>
+              <strong id="menu-seeds" class="meta-plaque-val">0</strong>
+            </div>
           </div>
-          <div class="class-skills">[E] Iai Blink • [Q] Blade Storm • [RMB/F] Deflect</div>
-          <div class="class-pros">+ Slash jauh tanpa reload, +18% Speed, Deflect Heal</div>
-          <div class="class-cons">− 80 HP & tanpa hitscan jarak jauh</div>
-        </button>
-        <button type="button" class="class-card" data-class="phantom">
-          <div class="class-head">
-            <span class="class-title">🪝 PHANTOM</span>
-            <span class="class-tag phantom-tag">GRAPPLE</span>
+        </div>
+      </header>
+
+      <!-- ASYMMETRIC GAME LOBBY BODY -->
+      <main class="menu-body">
+        <!-- LEFT RAIL: DEPLOYMENT & NAVIGATION -->
+        <aside class="menu-rail">
+          <div class="panel-header-line">
+            <span class="section-code">01</span>
+            <span class="section-title">DEPLOY OPERATION</span>
           </div>
-          <div class="class-skills">[E] Grapple Hook • [Q] Cloak • [F] Parry</div>
-          <div class="class-pros">+ Dual SMG cepat, ayun bebas, Ambush Crit 2x</div>
-          <div class="class-cons">− 85 HP & spread jarak jauh lebih lebar</div>
-        </button>
-      </div>
 
-      <!-- Map Selector -->
-      <div class="map-selector" id="map-selector">
-        <button type="button" class="map-btn active" data-map="greenhouse">🌿 GREENHOUSE</button>
-        <button type="button" class="map-btn" data-map="office">🏢 OFFICE</button>
-        <button type="button" class="map-btn" data-map="rooftop">🌃 NEON ROOFTOP</button>
-      </div>
+          <div class="cta-stack">
+            <button id="btn-play" class="btn-deploy">
+              <span class="btn-deploy-shine" aria-hidden="true"></span>
+              <span class="btn-deploy-text">
+                <span class="btn-deploy-main">PLAY ROGUELIKE</span>
+                <span class="btn-deploy-sub">MASUK ARENA • WAVE &amp; UPGRADE DRAFT</span>
+              </span>
+              <span class="btn-deploy-arrow" aria-hidden="true">▶</span>
+            </button>
 
-      <!-- Challenge Mode Selector -->
-      <div class="challenge-selector" id="challenge-selector">
-        <button type="button" class="challenge-btn active" data-challenge="standard">STANDARD</button>
-        <button type="button" class="challenge-btn" data-challenge="boss_rush">BOSS RUSH</button>
-        <button type="button" class="challenge-btn" data-challenge="floor_lava">FLOOR IS LAVA</button>
-        <button type="button" class="challenge-btn" data-challenge="close_quarters">CLOSE QUARTERS</button>
-      </div>
+            <button id="btn-practice" class="btn-practice-hero">
+              <span class="btn-practice-text">
+                <span class="btn-practice-main">PRACTICE RANGE</span>
+                <span class="btn-practice-sub">TES DPS, PARKOUR &amp; SEMUA SENJATA</span>
+              </span>
+              <span class="btn-practice-icon" aria-hidden="true">◎</span>
+            </button>
+          </div>
 
-      <div class="btn-row menu-btn-row">
-        <button id="btn-play" class="btn-primary">PLAY ROGUELIKE</button>
-        <button id="btn-practice" class="btn-practice">PRACTICE MODE</button>
-      </div>
-      <div class="btn-row menu-sub-row">
-        <button id="btn-armory" class="btn-armory">🌱 ARMORY</button>
-        <button id="btn-achievements-menu" class="btn-secondary">🏆 ACHIEVEMENTS</button>
-        <button id="btn-settings-menu" class="btn-secondary">⚙ SETTINGS</button>
-      </div>
+          <div class="rail-utility-grid">
+            <button id="btn-armory" class="btn-utility btn-utility-armory">
+              <span class="util-icon">🌱</span>
+              <span class="util-label">ARMORY</span>
+            </button>
+            <button id="btn-achievements-menu" class="btn-utility">
+              <span class="util-icon">🏆</span>
+              <span class="util-label">MILESTONES</span>
+            </button>
+            <button id="btn-settings-menu" class="btn-utility">
+              <span class="util-icon">⚙</span>
+              <span class="util-label">SETTINGS</span>
+            </button>
+          </div>
 
-      <div class="controls-grid">
-        <div><kbd>W A S D</kbd> Bergerak • <kbd>Shift+C</kbd> Slide</div>
-        <div><kbd>Space+Shift+C</kbd> B-Hop Streak</div>
-        <div><kbd>LMB / RMB</kbd> Tembak/Slash • ADS/Deflect</div>
-        <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Senjata • <kbd>V</kbd> Inspect • <kbd>F</kbd> Parry</div>
-        <div><kbd>E</kbd> / <kbd>Q</kbd> Class Skills • <kbd>G</kbd> Supply Pod</div>
-        <div><kbd>R</kbd> Reload • <kbd>M</kbd> SFX • <kbd>`</kbd> Admin • <kbd>ESC</kbd> Pause</div>
-      </div>
+          <!-- Compact Tactical Controls Reference -->
+          <div class="controls-panel">
+            <div class="controls-panel-title">FIELD CONTROLS</div>
+            <div class="controls-grid">
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Bergerak</span></div>
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>Shift+C</kbd> <kbd>Space</kbd></span><span>Slide &amp; B-Hop</span></div>
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>Tembak • ADS / Deflect</span></div>
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>E</kbd> <kbd>Q</kbd> <kbd>F</kbd></span><span>Class Skills &amp; Parry</span></div>
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>1-4</kbd> <kbd>R</kbd> <kbd>V</kbd></span><span>Senjata • Reload • Inspect</span></div>
+              <div class="ctrl-item"><span class="ctrl-keys"><kbd>G</kbd> <kbd>M</kbd> <kbd>ESC</kbd></span><span>Pod • SFX • Pause</span></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- RIGHT STAGE: OPERATIVE, ARENA & CHALLENGE LOADOUT -->
+        <section class="menu-stage">
+          <!-- Operative Class Selection -->
+          <div class="stage-block">
+            <div class="panel-header-line">
+              <span class="section-code">02</span>
+              <span class="section-title">SELECT OPERATIVE</span>
+            </div>
+            <div class="class-selector" id="class-selector">
+              <button type="button" class="class-card active" data-class="soldier">
+                <div class="class-art-wrap">
+                  <img class="class-art" src="assets/ui/class-soldier.jpg" alt="Soldier Operative" />
+                  <div class="class-art-fade"></div>
+                  <span class="class-tag">RANGED</span>
+                  <span class="class-active-badge">SELECTED</span>
+                </div>
+                <div class="class-body">
+                  <div class="class-head">
+                    <span class="class-title">SOLDIER</span>
+                    <span class="class-hp">100 HP</span>
+                  </div>
+                  <div class="class-skills">[E] Air Dash • [Q] Bullet Time • [F] Parry</div>
+                  <div class="class-pros">+ 4 Senjata (Rifle, SG, Railgun, GL)</div>
+                  <div class="class-cons">− Speed standar &amp; perlu reload</div>
+                </div>
+              </button>
+
+              <button type="button" class="class-card" data-class="samurai">
+                <div class="class-art-wrap">
+                  <img class="class-art" src="assets/ui/class-samurai.jpg" alt="Samurai Operative" />
+                  <div class="class-art-fade"></div>
+                  <span class="class-tag samurai-tag">KATANA</span>
+                  <span class="class-active-badge">SELECTED</span>
+                </div>
+                <div class="class-body">
+                  <div class="class-head">
+                    <span class="class-title">SAMURAI</span>
+                    <span class="class-hp">80 HP</span>
+                  </div>
+                  <div class="class-skills">[E] Iai Blink • [Q] Blade Storm • [RMB/F] Deflect</div>
+                  <div class="class-pros">+ Slash tanpa reload, +18% Speed, Deflect Heal</div>
+                  <div class="class-cons">− HP tipis &amp; tanpa hitscan jauh</div>
+                </div>
+              </button>
+
+              <button type="button" class="class-card" data-class="phantom">
+                <div class="class-art-wrap">
+                  <img class="class-art" src="assets/ui/class-phantom.jpg" alt="Phantom Operative" />
+                  <div class="class-art-fade"></div>
+                  <span class="class-tag phantom-tag">GRAPPLE</span>
+                  <span class="class-active-badge">SELECTED</span>
+                </div>
+                <div class="class-body">
+                  <div class="class-head">
+                    <span class="class-title">PHANTOM</span>
+                    <span class="class-hp">85 HP</span>
+                  </div>
+                  <div class="class-skills">[E] Grapple Hook • [Q] Cloak • [F] Parry</div>
+                  <div class="class-pros">+ Dual SMG cepat, ayun bebas, Ambush Crit 2x</div>
+                  <div class="class-cons">− HP lebih rendah &amp; spread lebar</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Deployment Arena (Map) & Challenge Selector -->
+          <div class="stage-lower-grid">
+            <div class="stage-block">
+              <div class="panel-header-line">
+                <span class="section-code">03</span>
+                <span class="section-title">DEPLOYMENT ARENA</span>
+                <span class="section-hint">LIVE 3D PREVIEW</span>
+              </div>
+              <div class="map-selector" id="map-selector">
+                <button type="button" class="map-btn active" data-map="greenhouse">
+                  <img class="map-thumb" src="assets/ui/map-greenhouse.jpg" alt="Greenhouse Arena" />
+                  <span class="map-scrim"></span>
+                  <span class="map-info">
+                    <span class="map-name">GREENHOUSE</span>
+                    <span class="map-sub">SOLAR CONSERVATORY</span>
+                  </span>
+                </button>
+                <button type="button" class="map-btn" data-map="office">
+                  <img class="map-thumb" src="assets/ui/map-office.jpg" alt="Office Arena" />
+                  <span class="map-scrim"></span>
+                  <span class="map-info">
+                    <span class="map-name">OFFICE</span>
+                    <span class="map-sub">GOLDEN HIGH-RISE</span>
+                  </span>
+                </button>
+                <button type="button" class="map-btn" data-map="rooftop">
+                  <img class="map-thumb" src="assets/ui/map-rooftop.jpg" alt="Neon Rooftop Arena" />
+                  <span class="map-scrim"></span>
+                  <span class="map-info">
+                    <span class="map-name">NEON ROOFTOP</span>
+                    <span class="map-sub">TWILIGHT RAIN</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-block">
+              <div class="panel-header-line">
+                <span class="section-code">04</span>
+                <span class="section-title">CHALLENGE PROTOCOL</span>
+              </div>
+              <div class="challenge-selector" id="challenge-selector">
+                <button type="button" class="challenge-btn active" data-challenge="standard">
+                  <span class="ch-title">STANDARD</span>
+                  <span class="ch-desc">Balanced Roguelike</span>
+                </button>
+                <button type="button" class="challenge-btn" data-challenge="boss_rush">
+                  <span class="ch-title">BOSS RUSH</span>
+                  <span class="ch-desc">Warden Gauntlet</span>
+                </button>
+                <button type="button" class="challenge-btn" data-challenge="floor_lava">
+                  <span class="ch-title">FLOOR IS LAVA</span>
+                  <span class="ch-desc">Stay Airborne</span>
+                </button>
+                <button type="button" class="challenge-btn" data-challenge="close_quarters">
+                  <span class="ch-title">CLOSE QUARTERS</span>
+                  <span class="ch-desc">Shotgun Only</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
     </div>
   </div>
 
   <!-- Armory / Meta-Progression Overlay -->
   <div id="armory-overlay" class="overlay hidden">
     <div class="card armory-card">
-      <div class="badge level-badge">META-PROGRESSION</div>
-      <h2>GREENHOUSE ARMORY</h2>
-      <p class="subtitle">Gunakan <strong>🌱 Sun Seeds</strong> hasil run Roguelike untuk membuka senjata & perk awal permanen.</p>
-      <div class="best-score-box seeds-box">SALDO: 🌱 <span id="armory-seeds">0</span> SUN SEEDS</div>
+      <div class="modal-top-bar">
+        <div>
+          <div class="badge level-badge">META-PROGRESSION</div>
+          <h2>GREENHOUSE ARMORY</h2>
+        </div>
+        <div class="best-score-box seeds-box">SALDO: 🌱 <span id="armory-seeds">0</span> SUN SEEDS</div>
+      </div>
+      <p class="subtitle">Gunakan <strong>🌱 Sun Seeds</strong> hasil run Roguelike untuk membuka senjata, skin, &amp; perk awal permanen.</p>
       <div id="armory-grid" class="armory-grid"></div>
-      <div class="btn-row" style="margin-top: 18px;">
+      <div class="btn-row modal-footer">
         <button id="btn-armory-close" class="btn-secondary">KEMBALI KE MENU</button>
       </div>
     </div>
@@ -276,7 +455,7 @@
   <!-- Settings Overlay -->
   <div id="settings-overlay" class="overlay hidden">
     <div class="card settings-card">
-      <div class="badge">PREFERENCES</div>
+      <div class="badge">SYSTEM PREFERENCES</div>
       <h2>SETTINGS</h2>
       <div class="settings-list">
         <div class="setting-row">
@@ -296,6 +475,13 @@
           </div>
         </div>
         <div class="setting-row">
+          <label>Low Performance Mode <span class="label-hint">(PC Kantor / iGPU)</span></label>
+          <div class="seg-group seg-group-2" id="set-lowperf-group">
+            <button type="button" class="seg-btn active" data-lowperf="off">OFF (FULL)</button>
+            <button type="button" class="seg-btn" data-lowperf="on">ON (LANCAR)</button>
+          </div>
+        </div>
+        <div class="setting-row">
           <label>Crosshair Color</label>
           <div class="color-swatches" id="set-crosshair-group">
             <button type="button" class="swatch active" data-color="#4ade80" style="background:#4ade80" title="Green"></button>
@@ -306,8 +492,8 @@
           </div>
         </div>
       </div>
-      <div class="btn-row" style="margin-top: 20px;">
-        <button id="btn-settings-close" class="btn-primary">SIMPAN & TUTUP</button>
+      <div class="btn-row modal-footer">
+        <button id="btn-settings-close" class="btn-primary">SIMPAN &amp; TUTUP</button>
       </div>
     </div>
   </div>
@@ -324,23 +510,24 @@
 
   <!-- Pause Overlay -->
   <div id="pause-overlay" class="overlay hidden">
-    <div class="card">
+    <div class="card pause-card">
+      <div class="badge">MISSION PAUSED</div>
       <h2>PAUSED</h2>
-      <p class="subtitle">Klik tombol di bawah untuk kembali ke rumah kaca.</p>
+      <p class="subtitle">Klik RESUME untuk kembali ke pertempuran.</p>
       <div id="pause-stats" class="pause-stats"></div>
       <div class="btn-row">
         <button id="btn-resume" class="btn-primary">RESUME</button>
         <button id="btn-settings-pause" class="btn-secondary">⚙ SETTINGS</button>
         <button id="btn-restart-pause" class="btn-secondary">RESTART</button>
-        <button id="btn-menu-pause" class="btn-secondary">MENU</button>
+        <button id="btn-menu-pause" class="btn-secondary">MAIN MENU</button>
       </div>
     </div>
   </div>
 
   <!-- Game Over Overlay -->
   <div id="gameover-overlay" class="overlay hidden">
-    <div class="card">
-      <div class="badge danger">RUN ENDED</div>
+    <div class="card gameover-card">
+      <div class="badge danger">RUN TERMINATED</div>
       <h2>GAME OVER</h2>
       <div class="summary-grid">
         <div class="summary-item">
@@ -364,7 +551,7 @@
         <div class="best-score-box">HIGH SCORE: <span id="go-best">0</span></div>
         <div class="best-score-box seeds-box">+<span id="go-seeds">0</span> 🌱 SEEDS</div>
       </div>
-      <div class="btn-row">
+      <div class="btn-row modal-footer">
         <button id="btn-retry" class="btn-primary">PLAY AGAIN</button>
         <button id="btn-menu-go" class="btn-secondary">MAIN MENU</button>
       </div>
@@ -374,11 +561,11 @@
   <!-- Achievements Overlay -->
   <div id="achievements-overlay" class="overlay hidden">
     <div class="card armory-card">
-      <div class="badge level-badge">MILESTONES</div>
+      <div class="badge level-badge">OPERATIVE MILESTONES</div>
       <h2>🏆 ACHIEVEMENTS</h2>
       <p class="subtitle">Selesaikan tantangan di dalam run untuk mendapatkan bonus permanen <strong>🌱 Sun Seeds</strong>.</p>
       <div id="achievements-grid" class="armory-grid"></div>
-      <div class="btn-row" style="margin-top: 16px;">
+      <div class="btn-row modal-footer">
         <button id="btn-achievements-close" class="btn-secondary">KEMBALI KE MENU</button>
       </div>
     </div>
@@ -404,7 +591,7 @@
           <span>Pilih 1 Kartu Upgrade Tambahan • 350 SCORE</span>
         </button>
       </div>
-      <div class="btn-row" style="margin-top: 16px;">
+      <div class="btn-row modal-footer">
         <button id="btn-supply-close" class="btn-secondary">LANJUT PERTARUNGAN</button>
       </div>
     </div>
@@ -422,7 +609,7 @@
           <input type="password" id="admin-code-input" class="admin-input" placeholder="Masukkan kode..." autocomplete="off" />
           <div id="admin-code-error" class="admin-error hidden">Kode salah! Akses ditolak.</div>
         </div>
-        <div class="btn-row" style="margin-top: 14px;">
+        <div class="btn-row modal-footer">
           <button type="button" id="btn-admin-unlock" class="btn-primary">UNLOCK</button>
           <button type="button" id="btn-admin-cancel" class="btn-secondary">TUTUP</button>
         </div>
@@ -460,7 +647,7 @@
           <button type="button" id="btn-adm-map-off" class="admin-btn">🏢 OFFICE</button>
           <button type="button" id="btn-adm-map-roof" class="admin-btn">🌃 ROOFTOP</button>
         </div>
-        <div class="btn-row" style="margin-top: 14px;">
+        <div class="btn-row modal-footer">
           <button type="button" id="btn-adm-lock" class="btn-secondary">🔒 LOCK</button>
           <button type="button" id="btn-adm-close" class="btn-primary">TUTUP [ ` ]</button>
         </div>
